@@ -53,8 +53,6 @@ class MetricRegistry:
             raise ValueError("metric name cannot be empty")
         if canonical in self._specs and not replace:
             raise ValueError(f"metric {spec.name!r} is already registered")
-        if replace and canonical in self._specs:
-            self.unregister(canonical)
         normalized_aliases = tuple(
             alias for alias in (_normalize_token(item) for item in spec.aliases) if alias
         )
@@ -63,6 +61,8 @@ class MetricRegistry:
             # Replacing a spec must not silently steal another metric's aliases.
             if existing is not None and existing != canonical:
                 raise ValueError(f"metric alias {alias!r} is already registered")
+        if replace and canonical in self._specs:
+            self.unregister(canonical)
         normalized = MetricSpec(
             name=canonical,
             direction=spec.direction,

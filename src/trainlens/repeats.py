@@ -151,7 +151,10 @@ def parameter_effects(
     *,
     metric: str,
 ) -> tuple[ParameterEffect, ...]:
-    """Summarize controlled pairs that differ in exactly one recorded parameter."""
+    """Summarize pairs with matching recorded seed/context and one changed parameter.
+
+    Missing provenance does not establish causal comparability.
+    """
 
     direction = metric_direction(metric)
     if direction is None:
@@ -163,6 +166,8 @@ def parameter_effects(
     ordered_runs = tuple(sorted(runs, key=lambda run: run.run_id))
     for index, left in enumerate(ordered_runs):
         for right in ordered_runs[index + 1 :]:
+            if not _matching_context(left, right):
+                continue
             changed = _single_parameter_change(left, right)
             if changed is None:
                 continue
@@ -223,17 +228,31 @@ def _final_metrics(run: TrainingRun) -> dict[str, float]:
     return final_metric_values(run)
 
 
+def _recorded_seed(run: TrainingRun) -> RunValue:
+    direct = run.metadata.get("seed")
+    provenance = run.metadata.get("provenance.seed")
+    if direct is not None and provenance is not None and direct != provenance:
+        return None
+    seed = direct if direct is not None else provenance
+    if isinstance(seed, bool):
+        return None
+    return seed
+
+
 def _matching_seed(left: TrainingRun, right: TrainingRun) -> tuple[bool, RunValue]:
-    sentinel = object()
-    left_seed: object = left.metadata.get("seed", sentinel)
-    right_seed: object = right.metadata.get("seed", sentinel)
-    if left_seed is sentinel and right_seed is sentinel:
-        return True, None
-    if left_seed is sentinel or right_seed is sentinel or left_seed != right_seed:
-        return False, None
-    if isinstance(left_seed, str | int | float | bool) or left_seed is None:
-        return True, left_seed
-    return False, None
+    left_seed = _recorded_seed(left)
+    right_seed = _recorded_seed(right)
+    return left_seed is not None and left_seed == right_seed, left_seed
+
+
+def _matching_context(left: TrainingRun, right: TrainingRun) -> bool:
+    if left.model_name != right.model_name or left.framework != right.framework:
+        return False
+    keys = (
+        "dataset", "dataset_fingerprint", "provenance.dataset_fingerprint",
+        "validation_split", "training_budget", "architecture",
+    )
+    return all(left.metadata.get(key) == right.metadata.get(key) for key in keys)
 
 
 def _aggregate(values: Sequence[float]) -> MetricAggregate:
@@ -260,11 +279,11 @@ def _pooled_stdev(left: MetricAggregate, right: MetricAggregate) -> float:
 def _comparison_confidence(
     minimum_count: int, signal_to_noise: float | None, delta: float
 ) -> Confidence:
-    if delta == 0.0:
+    if delta == 0.0 or signal_to_noise is None:
         return "low"
-    if minimum_count >= 5 and (signal_to_noise is None or signal_to_noise >= 2.0):
+    if minimum_count >= 5 and signal_to_noise >= 2.0:
         return "high"
-    if minimum_count >= 3 and (signal_to_noise is None or signal_to_noise >= 1.0):
+    if minimum_count >= 3 and signal_to_noise >= 1.0:
         return "medium"
     return "low"
 

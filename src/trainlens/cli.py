@@ -6,12 +6,14 @@ import argparse
 import json
 import re
 from collections.abc import Sequence
+from math import isfinite
 from pathlib import Path
 
 from trainlens.agent import AgentContext, build_agent_context_from_run, verify_agent_plan
 from trainlens.comparison import compare_runs, render_run_comparison
+from trainlens.models.metric import MetricSeries
 from trainlens.models.run import TrainingRun
-from trainlens.run_metrics import final_metric_values
+from trainlens.run_metrics import final_metric_values, qualified_metric_name
 from trainlens.runs import load_run
 
 _GATE_PATTERN = re.compile(
@@ -144,7 +146,7 @@ def _check(
     metrics = _final_metrics(candidate)
     for expression in requirements:
         metric, operator, threshold = _parse_gate(expression)
-        value = metrics.get(metric)
+        value = metrics.get(qualified_metric_name(MetricSeries(metric, ())))
         if value is None:
             failures.append(f"missing required metric: {metric}")
             continue
@@ -216,7 +218,10 @@ def _parse_gate(expression: str) -> tuple[str, str, float]:
         raise ValueError(
             f"invalid metric gate {expression!r}; expected syntax such as 'f1>=0.85'"
         )
-    return match.group("metric").strip(), match.group("operator"), float(match.group("value"))
+    threshold = float(match.group("value"))
+    if not isfinite(threshold):
+        raise ValueError("metric gate threshold must be finite")
+    return match.group("metric").strip(), match.group("operator"), threshold
 
 
 def _passes(value: float, operator: str, threshold: float) -> bool:

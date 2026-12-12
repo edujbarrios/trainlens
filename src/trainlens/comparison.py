@@ -86,7 +86,8 @@ def render_run_comparison(comparison: RunComparison) -> str:
             lines.append(
                 "| "
                 f"{_escape_table_cell(parameter_change.name)} | "
-                f"`{parameter_change.baseline}` | `{parameter_change.experiment}` |"
+                f"{_escape_table_cell(str(parameter_change.baseline))} | "
+                f"{_escape_table_cell(str(parameter_change.experiment))} |"
             )
     if comparison.metrics:
         lines.extend(
@@ -323,4 +324,4 @@ def _format_percent(value: float | None) -> str:
 
 
 def _escape_table_cell(value: str) -> str:
-    return value.replace("|", r"\|")
+    return value.replace("\\", "\\\\").replace("|", r"\|").replace("\n", " ").replace("\r", " ")
