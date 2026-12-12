@@ -5,7 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from trainlens import TrainingRun, aggregate_runs, compare_run_groups, compare_runs, parameter_effects
+from trainlens import (
+    TrainingRun,
+    aggregate_runs,
+    compare_run_groups,
+    compare_runs,
+    parameter_effects,
+)
 from trainlens.adaptive import diagnose_trend
 from trainlens.cli import _parse_gate
 from trainlens.metric_semantics import MetricRegistry, MetricSpec
@@ -50,7 +56,9 @@ def test_zero_variability_does_not_imply_high_confidence() -> None:
     assert compare_run_groups(*groups, metric="loss").confidence == "low"
 
 
-def test_atomic_save_preserves_previous_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_atomic_save_preserves_previous_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "run.json"
     previous = TrainingRun(run_id="previous")
     save_run(previous, path)

@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
-from math import isfinite
 from collections.abc import Sequence
+from math import isfinite
 from pathlib import Path
 
 from trainlens.agent import AgentContext, build_agent_context_from_run, verify_agent_plan
