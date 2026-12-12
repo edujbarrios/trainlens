@@ -2,6 +2,15 @@
 
 All notable changes to TrainLens will be documented here.
 
+## 0.22.1 - 2026-12-12
+
+- distinguish oscillating recent metric trajectories from stable trajectories in opt-in diagnostics
+- require matching recorded seeds (including provenance.seed) and compatible recorded experiment context for parameter-effect pairs; avoid high confidence when pooled variability is zero
+- write portable run JSON atomically and reject boolean schema versions and overflowing metric numbers
+- normalize train/validation/test prefix aliases across portable run consumers and reject contradictory split metadata
+- reject non-finite CLI gate thresholds, preserve registered metric specs after failed replacements, and escape Markdown table values
+- raise the Jinja2 dependency floor to 3.1.6 and require tests before publishing
+
 ## 0.22.0 - 2026-11-10
 
 - add deterministic scale-aware `diagnose_trend()` and typed `TrendDiagnostic` results for metric histories

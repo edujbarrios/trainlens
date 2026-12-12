@@ -33,7 +33,7 @@ def diagnose_trend(
 
     Returns None for insufficient or non-finite observations. Absolute changes
     alone are never used to infer convergence. A recent trend can be stable,
-    improving, or worsening; direction must be registered for the latter two.
+    improving, worsening, or oscillating; direction must be registered for the latter two.
     """
     if isinstance(window, bool) or not isinstance(window, int) or window < 3:
         raise ValueError("window must be an integer >= 3")
@@ -53,7 +53,19 @@ def diagnose_trend(
     change = tail[-1] - tail[0]
     relative = abs(change) / scale
     tolerance = max(relative_tolerance * scale, noise_multiplier * noise)
-    if abs(change) <= tolerance:
+    # A small net displacement can hide substantial alternating excursions.
+    tail_changes = [right - left for left, right in zip(tail, tail[1:], strict=False)]
+    material_changes = [
+        value for value in tail_changes if abs(value) > relative_tolerance * scale
+    ]
+    reversals = sum(
+        (left > 0) != (right > 0)
+        for left, right in zip(material_changes, material_changes[1:], strict=False)
+    )
+    if abs(change) <= tolerance and reversals >= 2:
+        state = "oscillating"
+        explanation = "Recent material changes repeatedly reverse direction."
+    elif abs(change) <= tolerance:
         state = "stable"
         explanation = "Recent change is small relative to metric scale and observed noise."
     else:

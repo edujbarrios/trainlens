@@ -141,13 +141,13 @@ class TrainingSessionAnalyzer(Analyzer):
                 if not series.name.startswith(("validation_", "val_", "eval_")):
                     continue
                 trend = diagnose_trend(series)
-                if trend is None or trend.state not in ("stable", "worsening"):
+                if trend is None or trend.state not in ("stable", "worsening", "oscillating"):
                     continue
                 result.signals.append(
                     Signal(
                         title=f"Adaptive trend: {trend.state}",
                         detail=f"{series.name}: {trend.explanation}",
-                        severity="warning" if trend.state == "worsening" else "info",
+                        severity="info" if trend.state == "stable" else "warning",
                         evidence=(
                             f"recent_change={trend.recent_change:.6g}",
                             f"noise_floor={trend.noise_floor:.6g}",

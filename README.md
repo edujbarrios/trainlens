@@ -48,6 +48,15 @@ Portable **TrainLens run JSON** (created with `save_run()`) has a different stru
 
 **Prefer a guided example?** [Run the quickstart notebook in Google Colab](https://colab.research.google.com/github/edujbarrios/trainlens/blob/main/examples/quickstart.ipynb).
 
+## What's new in 0.22.1
+
+This reliability release distinguishes oscillation from stable trends, makes
+portable run saves atomic, and checks recorded seed and experiment context
+before estimating single-parameter effects. Split aliases such as `val_loss`
+and `eval_loss` resolve to `validation_loss` in portable runs. Missing seeds
+are no longer treated as controlled pairs; matching recorded metadata is not
+proof of causality. See [CHANGELOG.md](CHANGELOG.md) for all changes.
+
 ## How it works
 
 1. **Collect evidence:** inspect metric histories and compatible objects already in the notebook, or read a portable run JSON.

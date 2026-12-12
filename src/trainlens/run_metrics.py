@@ -22,15 +22,14 @@ def qualified_metric_name(series: MetricSeries) -> str:
     if not name:
         raise ValueError("metric series name must be non-empty")
     split = _normalize_split(series.split)
-    if split is None:
-        return name
-
     normalized = _normalize_name(name)
-    prefixes = _SPLIT_PREFIXES.get(split, (split,))
-    if any(
-        normalized == prefix or normalized.startswith(f"{prefix}_")
-        for prefix in prefixes
-    ):
+    for canonical, prefixes in _SPLIT_PREFIXES.items():
+        for prefix in sorted(prefixes, key=len, reverse=True):
+            if normalized.startswith(f"{prefix}_"):
+                if split is not None and split != canonical:
+                    raise ValueError(f"metric {name!r} conflicts with split {series.split!r}")
+                return f"{canonical}_{normalized[len(prefix) + 1:]}"
+    if split is None:
         return name
     return f"{split}_{name}"
 
@@ -85,6 +84,9 @@ def resolve_metric_series(run: TrainingRun, metric: str) -> MetricSeries:
     indexed = metric_series_by_name(run)
     if metric in indexed:
         return indexed[metric]
+    canonical = qualified_metric_name(MetricSeries(metric, ()))
+    if canonical in indexed:
+        return indexed[canonical]
 
     raw_matches = [series for series in run.metrics if series.name == metric]
     if len(raw_matches) == 1:

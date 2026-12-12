@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from math import isfinite
@@ -49,10 +51,21 @@ def save_run(run: TrainingRun, path: str | Path) -> Path:
     """Serialize one training run to a human-readable JSON document."""
 
     destination = Path(path)
-    destination.write_text(
-        json.dumps(_run_to_dict(run), allow_nan=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    payload = json.dumps(_run_to_dict(run), allow_nan=False, indent=2, sort_keys=True) + "\n"
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=destination.parent,
+            prefix=f".{destination.name}.", suffix=".tmp", delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return destination
 
 
@@ -90,7 +103,7 @@ def _run_to_dict(run: TrainingRun) -> dict[str, Any]:
 
 def _run_from_dict(raw: dict[str, Any]) -> TrainingRun:
     version = raw.get("schema_version")
-    if version != 1:
+    if type(version) is not int or version != 1:
         raise ValueError(f"unsupported TrainLens run schema version: {version!r}")
     metrics_raw = raw.get("metrics", [])
     if not isinstance(metrics_raw, list):
@@ -167,8 +180,9 @@ def _simple_mapping(value: Any, label: str) -> dict[str, RunValue]:
 
 
 def _finite_number(value: object) -> bool:
-    return (
-        isinstance(value, int | float)
-        and not isinstance(value, bool)
-        and isfinite(float(value))
-    )
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return isfinite(float(value))
+    except OverflowError:
+        return False
