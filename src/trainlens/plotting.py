@@ -113,7 +113,7 @@ def plot_training_curves(
             markers = "D" if is_test else ("." if partial_steps or incomplete else "o")
             if not is_test and not partial_steps and not incomplete and len(indices) > 30:
                 markers = ""
-            label = "test (held-out)" if is_test else curve.split
+            label: str = "test (held-out)" if is_test else curve.split
             if curve.non_finite is not None:
                 label += f" ({curve.non_finite.count} non-finite omitted"
                 if curve.non_finite.final_invalid:
