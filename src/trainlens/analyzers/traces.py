@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from math import isfinite
 from typing import Any
 
 from trainlens.analyzers.metrics import normalize_container_metric
@@ -113,13 +114,13 @@ def _coerce_int(value: Any) -> int | None:
     if hasattr(value, "item"):
         try:
             value = value.item()
-        except (AttributeError, TypeError, ValueError):
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return None
     if isinstance(value, bool):
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return None
 
 
@@ -129,12 +130,13 @@ def _coerce_float(value: Any) -> float | None:
     if hasattr(value, "item"):
         try:
             value = value.item()
-        except (AttributeError, TypeError, ValueError):
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return None
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        numeric = float(value)
+    except (OverflowError, TypeError, ValueError):
         return None
+    return numeric if isfinite(numeric) else None
 
 
 def _coerce_str(value: Any) -> str | None:

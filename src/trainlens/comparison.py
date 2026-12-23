@@ -58,7 +58,7 @@ def compare_runs(
         unchanged=unchanged,
         parameter_changes=parameter_changes,
         trajectories=trajectories,
-        notes=_notes(comparisons),
+        notes=(*_notes(comparisons), *_non_finite_notes(baseline, experiment)),
     )
 
 
@@ -188,8 +188,31 @@ def _trajectory_comparisons(
         )
         for name in common
         if not is_held_out_metric_name(name)
+        and baseline_series[name].non_finite is None
+        and experiment_series[name].non_finite is None
         and (len(baseline_series[name].values) > 1 or len(experiment_series[name].values) > 1)
     )
+
+
+def _non_finite_notes(baseline: RunLike, experiment: RunLike) -> tuple[str, ...]:
+    notes: list[str] = []
+    for label, run in (("Baseline", baseline), ("Experiment", experiment)):
+        if isinstance(run, TrainingRun):
+            series_by_name = metric_series_by_name(run)
+        elif isinstance(run, AnalysisResult):
+            series_by_name = run.metric_series
+        else:
+            continue
+        for name, series in sorted(series_by_name.items()):
+            anomaly = series.non_finite
+            if anomaly is None:
+                continue
+            status = "final metric unavailable" if anomaly.final_invalid else "final metric finite"
+            notes.append(
+                f"{label} {name}: {anomaly.count} non-finite observation(s); "
+                f"{status}. Best-trajectory summary omitted."
+            )
+    return tuple(notes)
 
 
 def _best_value(name: str, series: MetricSeries) -> float | None:

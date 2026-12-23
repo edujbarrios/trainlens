@@ -4,6 +4,11 @@ All notable changes to TrainLens will be documented here.
 
 ## Unreleased
 
+- detect retrospective NaN and signed infinity in selected notebook/framework metric evidence, retaining bounded counts, original numeric observation positions, and recorded steps even for entirely invalid histories
+- omit invalid final observations from reported and portable-run final metrics; avoid trend and best-trajectory diagnoses based on filtered histories and label incomplete plotted curves
+- preserve anomaly summaries in portable run schema 2 (clean runs stay schema 1) and LLM/Agent Mode context; require original observations for checkpoint selection from affected histories
+- avoid inferring unnamed arbitrary numeric notebook arrays as metric histories; support custom metrics in explicit mappings
+
 - preserve held-out split attribution in metric containers, framework histories, and logs, including test containers with framework eval aliases
 - reject held-out objectives and constraints in experiment selection, checkpoint selection, Pareto ranking, and parameter-effect estimation while retaining final test reporting
 - exclude held-out metrics from built-in training alerts and best-trajectory comparisons; clarify test-only use in LLM and Agent Mode evidence

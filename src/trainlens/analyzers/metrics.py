@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from math import isfinite
+from dataclasses import dataclass, field, replace
+from math import isfinite, isnan
 from typing import Any, Literal
 
 from trainlens.metric_names import held_out_metric_base, is_held_out_metric_name
 from trainlens.metric_semantics import metric_direction
-from trainlens.models.metric import MetricSeries
+from trainlens.models.metric import MetricSeries, NonFiniteSummary
 
 MetricSplit = Literal["train", "validation", "test"]
 
@@ -75,7 +76,16 @@ _ALIASES = {
 
 
 def extract_metric_series(namespace: Mapping[str, Any]) -> dict[str, MetricSeries]:
-    """Extract normalized metric histories and scalar results from a namespace."""
+    """Extract finite metric histories; keep non-finite provenance on returned series."""
+
+    return {
+        name: series for name, series in extract_metric_observations(namespace).items()
+        if series.values
+    }
+
+
+def extract_metric_observations(namespace: Mapping[str, Any]) -> dict[str, MetricSeries]:
+    """Normalize histories, including metrics consisting entirely of non-finite values."""
 
     candidates: dict[str, MetricSeries] = {}
     for name, value in namespace.items():
@@ -141,6 +151,7 @@ def _looks_like_history_name(name: str) -> bool:
         is_held_out_metric_name(name)
         or "history" in lower
         or "log" in lower
+        or "trace" in lower
         or lower
         in {
             "metrics",
@@ -173,19 +184,19 @@ def _series_from_named_value(name: str, value: Any) -> dict[str, MetricSeries]:
         return _series_from_log_history(value, default_split=_container_split(name))
     normalized, split = _normalize_name(name)
     values = _history_values(value)
-    if values is not None:
-        numeric = _coerce_floats(values)
-        if not numeric:
+    if values is None:
+        if not _looks_like_scalar_metric_name(name):
             return {}
-        return {normalized: MetricSeries(name=normalized, values=tuple(numeric), split=split)}
-    if not _looks_like_scalar_metric_name(name):
+        values = (value,)
+    elif not (_looks_like_scalar_metric_name(name) or _looks_like_history_name(name)):
+        # Arbitrary numeric notebook variables (features, targets, etc.) are not
+        # reliable metric evidence. Custom names belong in an explicit mapping.
         return {}
-    numeric_value = _coerce_float(value)
-    if numeric_value is None:
-        return {}
-    return {
-        normalized: MetricSeries(name=normalized, values=(numeric_value,), split=split)
-    }
+    accumulator = _MetricAccumulator()
+    for raw_value in values:
+        accumulator.add(raw_value)
+    series = accumulator.finish(normalized, split)
+    return {normalized: series} if series is not None else {}
 
 
 def _looks_like_scalar_metric_name(name: str) -> bool:
@@ -213,20 +224,31 @@ def _series_from_mapping(
     found: dict[str, MetricSeries] = {}
     for key, raw_values in value.items():
         normalized, split = normalize_container_metric(str(key), default_split=default_split)
-        history_values = _history_values(raw_values)
-        if history_values is not None:
-            numeric = _coerce_floats(history_values)
-            if numeric:
-                found[normalized] = MetricSeries(
-                    name=normalized, values=tuple(numeric), split=split
-                )
-        else:
-            numeric_value = _coerce_float(raw_values)
-            if numeric_value is None:
-                continue
-            found[normalized] = MetricSeries(
-                name=normalized, values=(numeric_value,), split=split
+        if isinstance(raw_values, MetricSeries):
+            normalized, split = normalize_container_metric(
+                str(key),
+                default_split=(
+                    "test" if raw_values.split == "test" else default_split or raw_values.split
+                ),
             )
+            if raw_values.non_finite is not None:
+                found[normalized] = replace(raw_values, name=normalized, split=split)
+            else:
+                accumulator = _MetricAccumulator(with_steps=bool(raw_values.steps))
+                for index, raw_value in enumerate(raw_values.values):
+                    step = raw_values.steps[index] if raw_values.steps else None
+                    accumulator.add(raw_value, step=step, recorded_step=step)
+                series = accumulator.finish(normalized, split)
+                if series is not None:
+                    found[normalized] = series
+            continue
+        history_values = _history_values(raw_values)
+        accumulator = _MetricAccumulator()
+        for raw_value in (raw_values,) if history_values is None else history_values:
+            accumulator.add(raw_value)
+        series = accumulator.finish(normalized, split)
+        if series is not None:
+            found[normalized] = series
     return found
 
 
@@ -266,42 +288,41 @@ def _looks_like_log_history(value: Any) -> bool:
     return (
         isinstance(value, Sequence)
         and not isinstance(value, str | bytes)
-        and all(isinstance(item, Mapping) for item in value)
+        and all(isinstance(item, Mapping | str) for item in value)
+        and any(isinstance(item, Mapping) for item in value)
     )
 
 
 def _series_from_log_history(
     value: Sequence[Any], *, default_split: str | None = None
 ) -> dict[str, MetricSeries]:
-    grouped: dict[str, list[float]] = {}
-    steps: dict[str, list[int | float | None]] = {}
+    grouped: dict[str, _MetricAccumulator] = {}
     for index, entry in enumerate(value, start=1):
         if not isinstance(entry, Mapping):
             continue
         step = _observation_step(entry, index)
+        recorded_step = _observation_step(entry, None)
         for key, raw_value in entry.items():
-            if key in {"step", "global_step", "epoch"}:
-                continue
-            numeric_value = _coerce_float(raw_value)
-            if numeric_value is None:
+            if key in {"step", "global_step", "epoch", "event", "name", "message", "msg"}:
                 continue
             normalized, _split = normalize_container_metric(
                 str(key), default_split=default_split
             )
-            grouped.setdefault(normalized, []).append(numeric_value)
-            steps.setdefault(normalized, []).append(step)
+            accumulator = grouped.get(normalized)
+            if accumulator is None:
+                accumulator = _MetricAccumulator(with_steps=True)
+                grouped[normalized] = accumulator
+            accumulator.add(raw_value, step=step, recorded_step=recorded_step)
     return {
-        name: MetricSeries(
-            name=name,
-            values=tuple(values),
-            split=_split_from_name(name),
-            steps=tuple(steps[name]),
-        )
-        for name, values in grouped.items()
+        name: series
+        for name, accumulator in grouped.items()
+        if (series := accumulator.finish(name, _split_from_name(name))) is not None
     }
 
 
-def _observation_step(entry: Mapping[Any, Any], default: int) -> int | float | None:
+def _observation_step(
+    entry: Mapping[Any, Any], default: int | None
+) -> int | float | None:
     saw_step_metadata = False
     for name in ("step", "global_step"):
         if name not in entry:
@@ -347,18 +368,61 @@ def _split_from_name(name: str) -> str | None:
     return None
 
 
-def _coerce_floats(values: Sequence[Any]) -> list[float]:
-    """Preserve finite observations and omit invalid/non-finite points."""
+@dataclass
+class _MetricAccumulator:
+    """One bounded anomaly summary alongside the existing finite observations."""
 
-    numeric: list[float] = []
-    for value in values:
-        numeric_value = _coerce_float(value)
-        if numeric_value is not None:
-            numeric.append(numeric_value)
-    return numeric
+    with_steps: bool = False
+    values: list[float] = field(default_factory=list)
+    steps: list[int | float | None] = field(default_factory=list)
+    observations: int = 0
+    nan_count: int = 0
+    positive_count: int = 0
+    negative_count: int = 0
+    first_position: int = 0
+    last_position: int = 0
+    first_step: int | float | None = None
+    last_step: int | float | None = None
+
+    def add(
+        self, value: Any, *, step: int | float | None = None,
+        recorded_step: int | float | None = None,
+    ) -> None:
+        numeric = _numeric_float(value)
+        if numeric is None:
+            return
+        self.observations += 1
+        if isfinite(numeric):
+            self.values.append(numeric)
+            if self.with_steps:
+                self.steps.append(step)
+            return
+        if not self.first_position:
+            self.first_position = self.observations
+            self.first_step = recorded_step
+        self.last_position = self.observations
+        self.last_step = recorded_step
+        if isnan(numeric):
+            self.nan_count += 1
+        elif numeric > 0:
+            self.positive_count += 1
+        else:
+            self.negative_count += 1
+
+    def finish(self, name: str, split: str | None) -> MetricSeries | None:
+        if not self.observations:
+            return None
+        anomaly = None
+        if self.first_position:
+            anomaly = NonFiniteSummary(
+                self.nan_count, self.positive_count, self.negative_count,
+                self.first_position, self.last_position, self.first_step, self.last_step,
+                final_invalid=self.last_position == self.observations,
+            )
+        return MetricSeries(name, tuple(self.values), split, tuple(self.steps), anomaly)
 
 
-def _coerce_float(value: Any) -> float | None:
+def _numeric_float(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
     item = _safe_getattr(value, "item", _MISSING)
@@ -367,11 +431,17 @@ def _coerce_float(value: Any) -> float | None:
             value = item()
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return None
-    try:
-        numeric_value = float(value)
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
         return None
-    return numeric_value if isfinite(numeric_value) else None
+    try:
+        return float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+
+
+def _coerce_float(value: Any) -> float | None:
+    numeric = _numeric_float(value)
+    return numeric if numeric is not None and isfinite(numeric) else None
 
 
 def _safe_getattr(value: Any, name: str, default: Any = None) -> Any:

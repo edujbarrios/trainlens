@@ -8,7 +8,7 @@ from typing import Any, cast
 
 from trainlens.analysis_config import AnalysisConfig
 from trainlens.analyzers.evidence import collect_metric_evidence
-from trainlens.analyzers.metrics import extract_metric_series
+from trainlens.analyzers.metrics import extract_metric_observations
 from trainlens.history import summarize_metric_history
 from trainlens.introspection import NotebookInspector
 from trainlens.introspection.selection import trainer_for_model
@@ -105,7 +105,7 @@ def build_llm_notebook_context_from_snapshot(
     metric_variable_names = {
         name
         for name, value in snapshot.raw_namespace.items()
-        if extract_metric_series({name: value})
+        if extract_metric_observations({name: value})
     }
     metrics = {
         name: series.last
@@ -129,7 +129,9 @@ def build_llm_notebook_context_from_snapshot(
     # rendered before accessory notebook metadata when a global character budget applies.
     if metric_evidence.notice:
         lines.extend([metric_evidence.notice, ""])
-    metric_items = sorted(metric_series.items())
+    metric_items = sorted(
+        metric_series.items(), key=lambda item: (item[1].non_finite is None, item[0])
+    )
     if metric_items:
         lines.extend(["## Metric Series", ""])
         for name, series in metric_items[: policy.max_metric_series]:
@@ -345,8 +347,23 @@ def _render_deterministic_findings(result: AnalysisResult) -> list[str]:
 
 def _render_metric_series(series: MetricSeries, max_metric_points: int) -> str:
     if series.steps:
-        return _render_metric_points(series, max_metric_points)
-    return _render_metric_values(series.values, max_metric_points)
+        rendered = _render_metric_points(series, max_metric_points)
+    else:
+        rendered = _render_metric_values(series.values, max_metric_points)
+    anomaly = series.non_finite
+    if anomaly is None:
+        return rendered
+    final = "final observation INVALID, no final metric" if anomaly.final_invalid else (
+        "final observation finite, prior non-finite observations detected"
+    )
+    return (
+        f"non_finite_count={anomaly.count} (NaN={anomaly.nan_count}, "
+        f"+Infinity={anomaly.positive_infinity_count}, "
+        f"-Infinity={anomaly.negative_infinity_count}); "
+        f"numeric observations {anomaly.first_position}–{anomaly.last_position}, "
+        f"recorded steps {anomaly.first_step}–{anomaly.last_step}; {final}; "
+        f"finite observations only (last in sketch is last finite): {rendered}"
+    )
 
 
 def _render_metric_points(series: MetricSeries, max_metric_points: int) -> str:

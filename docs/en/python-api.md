@@ -38,6 +38,38 @@ recorded metrics alongside framework history, supply the combined mapping
 explicitly. A latest-metric scalar from the same trainer cannot replace its
 recorded trajectory.
 
+## Retrospective numerical diagnostics
+
+```python
+result = analyze({"history": {"loss": [1.0, float("nan"), 0.6, float("inf")]}})
+series = result.metric_series["loss"]
+print(series.non_finite)  # counts, numeric observation positions, recorded steps
+print(series.last)        # None: the final numeric observation is invalid
+```
+
+NaN, positive infinity and negative infinity generate a deterministic critical
+signal for training/validation evidence, even if every observation is invalid.
+Held-out test anomalies are warnings for final evaluation only. TrainLens
+retains finite observations for inspection while keeping bounded counts and
+first/last anomaly positions (1-based numeric observation numbers) and actual
+recorded steps when available. It does not infer a cause or reconstruct discarded
+raw values. A later finite observation is not proof of stability.
+
+Do not mistake the last retained finite point for the final metric. If the last
+numeric observation is invalid, the final metric is omitted from reports,
+LLM/Agent context and portable-run final-metric consumers. Trend diagnoses and
+best-trajectory summaries are skipped for affected series; plotted finite
+points are annotated without a connecting line or best-validation marker.
+For checkpoint selection based on an affected series, inspect numerical failures
+and use the original unfiltered observations (the bounded summary cannot recover
+every original index). Arbitrary standalone arrays are not automatically treated
+as metrics; supply custom histories in a `metrics` mapping or `AnalysisConfig.metrics`.
+
+Ordinary portable runs retain schema version 1. Runs with non-finite summaries
+use version 2 and preserve the summaries with finite JSON numbers only, including
+after loading in Agent Mode. Older TrainLens readers intentionally reject version
+2 rather than mistake the last finite value for the final measurement.
+
 ## Scale-aware training diagnostics (opt-in)
 
 TrainLens 0.22 introduces an optional, local and deterministic trend diagnostic.

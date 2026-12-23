@@ -32,9 +32,10 @@ from trainlens.heuristics.vlm_training import (
 )
 from trainlens.introspection.models import ModelCandidate
 from trainlens.introspection.selection import trainer_for_model
-from trainlens.models.analysis import AnalysisResult, Recommendation, Signal
+from trainlens.models.analysis import AnalysisResult, EvidenceRef, Recommendation, Signal
 from trainlens.models.metric import MetricSeries
 from trainlens.models.snapshot import NotebookSnapshot
+from trainlens.run_metrics import is_held_out_test_metric
 from trainlens.training_profile import TrainingProfile, inspect_training_profile
 
 
@@ -72,6 +73,7 @@ class TrainingSessionAnalyzer(Analyzer):
         )
         result = AnalysisResult(model_name=model_name, framework=framework)
         result.metric_series.update(metric_series)
+        result.signals.extend(_non_finite_signals(metric_series))
         families = detect_foundation_architecture(model_ref, namespace)
 
         if model:
@@ -175,6 +177,22 @@ class TrainingSessionAnalyzer(Analyzer):
     def _recommendations(self, result: AnalysisResult) -> list[Recommendation]:
         recommendations: list[Recommendation] = []
         titles = {signal.title for signal in result.signals}
+        if "Non-finite training metric" in titles:
+            recommendations.append(
+                Recommendation(
+                    action=(
+                        "Investigate the first non-finite observation before interpreting "
+                        "training trends or tuning: inspect input batches, loss and gradient "
+                        "calculations, and numerical precision."
+                    ),
+                    rationale=(
+                        "NaN or infinite values indicate a numerical problem in the recorded "
+                        "training/validation evidence; the remaining finite points alone "
+                        "cannot establish stability."
+                    ),
+                    confidence=0.95,
+                )
+            )
         if "Possible overfitting" in titles:
             recommendations.append(
                 Recommendation(
@@ -212,7 +230,7 @@ class TrainingSessionAnalyzer(Analyzer):
                 )
             )
         has_validation = any(name.startswith("validation_") for name in result.metrics)
-        has_test = any(name.startswith("test_") for name in result.metrics)
+        has_test = any(is_held_out_test_metric(series) for series in result.metric_series.values())
         if has_validation and not has_test:
             recommendations.append(
                 Recommendation(
@@ -238,14 +256,58 @@ class TrainingSessionAnalyzer(Analyzer):
         return recommendations
 
 
+def _non_finite_signals(metric_series: Mapping[str, MetricSeries]) -> list[Signal]:
+    signals: list[Signal] = []
+    for name, series in sorted(metric_series.items()):
+        anomaly = series.non_finite
+        if anomaly is None:
+            continue
+        test = is_held_out_test_metric(series)
+        location = f"numeric observations {anomaly.first_position}–{anomaly.last_position}"
+        if anomaly.first_step is not None or anomaly.last_step is not None:
+            location += (
+                f" (first recorded step={anomaly.first_step}, "
+                f"last recorded step={anomaly.last_step})"
+            )
+        detail = (
+            f"{name}: {anomaly.count} non-finite observation(s) "
+            f"(NaN={anomaly.nan_count}, +Infinity={anomaly.positive_infinity_count}, "
+            f"-Infinity={anomaly.negative_infinity_count}) at {location}. "
+        )
+        if anomaly.final_invalid:
+            detail += "The final numeric observation is invalid; no final metric is reported. "
+        else:
+            detail += "Later finite observations exist; this does not establish stability. "
+        detail += (
+            "Held-out test evaluation evidence only."
+            if test else "Trend diagnostics are skipped for this incomplete trajectory."
+        )
+        signals.append(
+            Signal(
+                title="Non-finite held-out test metric" if test else "Non-finite training metric",
+                detail=detail,
+                severity="warning" if test else "critical",
+                evidence=(f"metric={name}", f"non_finite_count={anomaly.count}"),
+                evidence_refs=(
+                    EvidenceRef(
+                        source="metric_history",
+                        detail=location,
+                        metric=name,
+                        start_step=anomaly.first_step,
+                        end_step=anomaly.last_step,
+                    ),
+                ),
+            )
+        )
+    return signals
+
+
 def _record_latest_metrics(
     result: AnalysisResult, metric_series: Mapping[str, MetricSeries]
 ) -> None:
     """Promote every detected final metric into the structured analysis result."""
 
     for name, series in sorted(metric_series.items()):
-        if series.last is None:
-            continue
         output_name = name
         if series.split is None and (
             name in {"loss", "accuracy"}
@@ -253,7 +315,10 @@ def _record_latest_metrics(
             or f"test_{name}" in metric_series
         ):
             output_name = f"train_{name}"
-        result.metrics[output_name] = series.last
+        if series.last is None:
+            result.metrics.pop(output_name, None)
+        else:
+            result.metrics[output_name] = series.last
 
 
 def _append_common_metric_summary(

@@ -111,9 +111,15 @@ def metric_namespace_from_run(run: TrainingRun) -> dict[str, object]:
     metric_series_by_name(run)
     namespace: dict[str, object] = {}
     for series_index, series in enumerate(run.metrics, start=1):
+        name = qualified_metric_name(series)
+        safe_name = re.sub(r"[^a-zA-Z0-9_]+", "_", name).strip("_") or "metric"
+        if series.non_finite is not None:
+            # Preserve the bounded anomaly summary without fabricating raw NaN
+            # events or losing it when the run is re-analyzed by Agent Mode.
+            namespace[f"trainlens_run_{series_index}_{safe_name}_metrics"] = {name: series}
+            continue
         if not series.values:
             continue
-        name = qualified_metric_name(series)
         history: list[dict[str, int | float | None]] = []
         for index, value in enumerate(series.values):
             entry: dict[str, int | float | None] = {name: value}
@@ -124,7 +130,6 @@ def metric_namespace_from_run(run: TrainingRun) -> dict[str, object]:
                 else:
                     entry["step"] = step
             history.append(entry)
-        safe_name = re.sub(r"[^a-zA-Z0-9_]+", "_", name).strip("_") or "metric"
         namespace[f"trainlens_run_{series_index}_{safe_name}_log_history"] = history
     return namespace
 

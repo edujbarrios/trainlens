@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from trainlens.analysis_config import AnalysisConfig
-from trainlens.analyzers.metrics import extract_metric_series
+from trainlens.analyzers.metrics import extract_metric_observations
 from trainlens.introspection.selection import explicit_trainer
 from trainlens.metric_names import is_held_out_metric_name
 from trainlens.models.metric import MetricSeries
@@ -34,7 +34,7 @@ def collect_metric_evidence(
     artifacts: list[FrameworkArtifact] = []
     seen_sources: set[int] = set()
     for item in snapshot.framework_artifacts:
-        if not (item.history or item.log_history or item.latest_metrics):
+        if not (item.history or item.log_history or item.latest_metrics or item.normalized_metrics):
             continue
         source = snapshot.raw_namespace.get(item.variable_name)
         if source is not None:
@@ -65,7 +65,7 @@ def collect_metric_evidence(
 
     if config is not None and config.metrics is not None:
         return MetricEvidence(
-            extract_metric_series({"metrics": config.metrics}),
+            extract_metric_observations({"metrics": config.metrics}),
             {},
             notice="Using explicitly supplied metrics instead of inferred notebook metrics.",
         )
@@ -80,9 +80,11 @@ def collect_metric_evidence(
         artifact = max(candidates, key=lambda item: item.confidence)
         # A latest scalar is a fallback, not a replacement for a captured history.
         prefix = "test_" if is_held_out_metric_name(artifact.variable_name) else ""
-        series = extract_metric_series({f"{prefix}metrics": artifact.latest_metrics or {}})
-        series.update(extract_metric_series({f"{prefix}history": artifact.history}))
-        series.update(extract_metric_series({f"{prefix}log_history": artifact.log_history}))
+        series = extract_metric_observations({f"{prefix}metrics": artifact.latest_metrics or {}})
+        series.update(extract_metric_observations({f"{prefix}history": artifact.history}))
+        series.update(extract_metric_observations({f"{prefix}log_history": artifact.log_history}))
+        # These summaries were captured before the adapter discarded invalid points.
+        series.update(artifact.normalized_metrics)
         notice = None
         if len(artifacts) > 1:
             notice = (
@@ -103,5 +105,5 @@ def collect_metric_evidence(
         )
 
     return MetricEvidence(
-        extract_metric_series(snapshot.raw_namespace), dict(snapshot.raw_namespace)
+        extract_metric_observations(snapshot.raw_namespace), dict(snapshot.raw_namespace)
     )

@@ -53,6 +53,11 @@ def select_checkpoint(
 
     series = _series_from_source(source, metric)
     _reject_test_selection(series, metric)
+    if series.non_finite is not None:
+        raise ValueError(
+            "checkpoint selection requires the original unfiltered observations when "
+            "non-finite values were discarded; inspect numerical failures first"
+        )
     optimization = _resolve_direction(metric, direction)
     values, steps, original_indices = _finite_aligned_values(series)
     if not values:

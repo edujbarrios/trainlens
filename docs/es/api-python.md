@@ -52,6 +52,36 @@ basadas en test. Los agentes reciben instrucciones de no optimizar con test; la
 verificación de citas no garantiza que el plan sea científicamente válido.
 TrainLens no puede inferir de qué dataset procede una métrica sin etiqueta.
 
+## Diagnóstico retrospectivo de valores no finitos
+
+```python
+result = analyze({"history": {"loss": [1.0, float("nan"), 0.6, float("inf")]}})
+series = result.metric_series["loss"]
+print(series.non_finite)  # recuentos, posiciones y pasos registrados
+print(series.last)        # None: la última observación numérica no es válida
+```
+
+TrainLens registra NaN e infinito positivo/negativo incluso cuando todas las
+observaciones son inválidas. Genera señales críticas en entrenamiento/validación
+y avisos de evaluación final en test, sin recomendar ajustes basados en test.
+Conserva las observaciones finitas y un resumen acotado de las anomalías
+(posiciones numéricas desde 1 y pasos reales cuando existen). No reconstruye
+los datos originales ni determina automáticamente la causa.
+
+Si el último valor numérico no es finito, no se presenta el último valor válido
+como métrica final. Los diagnósticos de tendencia y los resúmenes de mejor
+trayectoria se omiten para series afectadas. Los gráficos identifican los puntos
+finitos sin unirlos ni marcar el mejor punto de validación.
+Para seleccionar checkpoints, revisa las anomalías y usa las observaciones
+originales sin filtrar. Para métricas personalizadas, utiliza un diccionario
+`metrics` o `AnalysisConfig.metrics`; los arrays arbitrarios del cuaderno no
+se interpretan automáticamente como métricas.
+
+Los runs normales conservan el esquema JSON 1; los runs con anomalías usan
+el esquema 2, que preserva el resumen al recuperar la ejecución en Agent Mode.
+Versiones anteriores rechazan el esquema 2 para evitar interpretar un valor
+finito anterior como resultado final.
+
 ## Informes con LLM
 
 ```python
