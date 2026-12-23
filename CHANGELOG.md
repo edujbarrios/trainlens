@@ -2,6 +2,11 @@
 
 All notable changes to TrainLens will be documented here.
 
+## Unreleased
+
+- isolate framework metric histories by selected model/trainer and share source selection with LLM and Agent Mode context
+- treat explicit AnalysisConfig metrics as authoritative, preserve full framework trajectories instead of overwriting them with last-value summaries, and reject ambiguous sources in strict mode
+
 ## 0.22.1 - 2026-12-12
 
 - distinguish oscillating recent metric trajectories from stable trajectories in opt-in diagnostics

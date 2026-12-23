@@ -27,6 +27,16 @@ objeto concreto. `metrics` y `labels` permiten aportar evidencia autoritativa.
 Con `strict=True`, una selección automática ambigua produce un error en vez de
 elegir silenciosamente el primer candidato.
 
+`metrics` aporta el conjunto completo de métricas, incluso si está vacío; no
+se mezcla con historiales inferidos. Sin esta opción, el análisis y el contexto
+LLM/Agent utilizan el trainer elegido o un historial de framework vinculado al
+modelo seleccionado. No se combinan fuentes de distintos entrenamientos y
+`strict=True` también rechaza varios historiales elegibles. Si no se encuentra
+una fuente vinculada, no se usan las métricas de otro trainer. Cuando no hay
+fuentes de métricas de frameworks, se siguen admitiendo historiales ordinarios
+del cuaderno. Para añadir métricas manuales a un historial del framework,
+proporciona el conjunto completo explícitamente.
+
 ## Informes con LLM
 
 ```python

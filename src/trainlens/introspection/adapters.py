@@ -52,11 +52,17 @@ class KerasHistoryAdapter:
         history = _history_mapping(getattr(value, "history", None))
         if not history:
             return None
+        try:
+            model_ref = getattr(value, "model", None)
+        except Exception:
+            model_ref = None
         return FrameworkArtifact(
             variable_name=variable_name,
             framework="keras",
             type_name=value.__class__.__name__,
             history=history,
+            model_name=_display_name(model_ref),
+            model_ref=model_ref,
             confidence=0.86,
             reasons=("has Keras-style history mapping",),
         )

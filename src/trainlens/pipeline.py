@@ -10,6 +10,7 @@ from trainlens.analyzers.registry import default_registry
 from trainlens.introspection import NotebookInspector
 from trainlens.introspection.frameworks import detect_framework
 from trainlens.introspection.models import ModelCandidate
+from trainlens.introspection.selection import explicit_trainer
 from trainlens.models.analysis import AnalysisResult
 from trainlens.models.snapshot import NotebookSnapshot
 
@@ -35,7 +36,7 @@ def analyze_snapshot(
 
     inspector = NotebookInspector()
     candidates = inspector.find_models(snapshot)
-    model = _select_model(snapshot, candidates, config)
+    model = select_model_candidate(snapshot, candidates, config)
     analyzer_name = "training_session" if config is None else config.analyzer
     try:
         analyzer = default_registry().get(analyzer_name)
@@ -67,7 +68,7 @@ def explain_namespace(
     return analyze(namespace, config=config)
 
 
-def _select_model(
+def select_model_candidate(
     snapshot: NotebookSnapshot,
     candidates: list[ModelCandidate],
     config: AnalysisConfig | None,
@@ -75,6 +76,14 @@ def _select_model(
     selector = config.model if config is not None else None
     if selector is not None:
         return _model_from_selector(snapshot, candidates, selector)
+    trainer = explicit_trainer(snapshot, config)
+    if trainer is not None:
+        for artifact in snapshot.framework_artifacts:
+            if (
+                snapshot.raw_namespace.get(artifact.variable_name) is trainer
+                and artifact.model_ref is not None
+            ):
+                return _model_from_selector(snapshot, candidates, artifact.model_ref)
     if config is not None and config.strict and len(candidates) > 1:
         names = ", ".join(candidate.variable_name for candidate in candidates)
         raise ValueError(
@@ -96,6 +105,9 @@ def _model_from_selector(
         if selector not in snapshot.raw_namespace:
             raise ValueError(f"model variable {selector!r} was not found in the notebook snapshot")
         value = snapshot.raw_namespace[selector]
+        for artifact in snapshot.framework_artifacts:
+            if artifact.variable_name == selector and artifact.model_ref is not None:
+                return _model_from_selector(snapshot, candidates, artifact.model_ref)
         return _explicit_candidate(selector, value)
 
     for candidate in candidates:

@@ -8,7 +8,8 @@ from typing import Any, cast
 from trainlens.adaptive import diagnose_trend
 from trainlens.analysis_config import AnalysisConfig
 from trainlens.analyzers.base import Analyzer
-from trainlens.analyzers.metrics import extract_metric_series, metric_splits
+from trainlens.analyzers.evidence import collect_metric_evidence
+from trainlens.analyzers.metrics import metric_splits
 from trainlens.analyzers.traces import extract_trace_events
 from trainlens.heuristics import (
     detect_class_imbalance,
@@ -30,7 +31,7 @@ from trainlens.heuristics.vlm_training import (
     vlm_training_recommendations,
 )
 from trainlens.introspection.models import ModelCandidate
-from trainlens.introspection.selection import framework_source_for_model
+from trainlens.introspection.selection import trainer_for_model
 from trainlens.models.analysis import AnalysisResult, Recommendation, Signal
 from trainlens.models.metric import MetricSeries
 from trainlens.models.snapshot import NotebookSnapshot
@@ -49,10 +50,10 @@ class TrainingSessionAnalyzer(Analyzer):
         *,
         config: AnalysisConfig | None = None,
     ) -> AnalysisResult:
-        namespace = _namespace_with_framework_artifacts(snapshot)
-        if config is not None and config.metrics is not None:
-            namespace["trainlens_explicit_metrics"] = config.metrics
-        metric_series = extract_metric_series(namespace)
+        namespace = snapshot.raw_namespace
+        model_ref = model.object_ref if model else _first_artifact_model_ref(snapshot)
+        metric_evidence = collect_metric_evidence(snapshot, model_ref, config)
+        metric_series = metric_evidence.series
         accuracy = metric_splits(metric_series, "accuracy")
         loss = metric_splits(metric_series, "loss")
         train_acc = accuracy.get("train")
@@ -63,8 +64,7 @@ class TrainingSessionAnalyzer(Analyzer):
         test_loss = loss.get("test")
         framework = model.framework if model else _first_artifact_framework(snapshot)
         model_name = model.display_name if model else _first_artifact_model_name(snapshot)
-        model_ref = model.object_ref if model else _first_artifact_model_ref(snapshot)
-        trainer = _trainer_for_config(snapshot, config, model_ref)
+        trainer = trainer_for_model(snapshot, model_ref, config, metric_evidence.artifact)
         training_profile = inspect_training_profile(
             model_ref,
             trainer=trainer,
@@ -86,12 +86,16 @@ class TrainingSessionAnalyzer(Analyzer):
         else:
             result.summary.append("No trained model object was confidently detected.")
 
+        if metric_evidence.notice:
+            result.summary.append(metric_evidence.notice)
         for artifact in snapshot.framework_artifacts:
-            if artifact.history or artifact.log_history or artifact.latest_metrics:
+            if artifact is metric_evidence.artifact:
                 result.summary.append(
                     f"Adapted {artifact.framework} metrics from `{artifact.variable_name}`."
                 )
-            elif artifact.training_parameters:
+            elif artifact.training_parameters and (
+                artifact.model_ref is None or artifact.model_ref is model_ref
+            ):
                 result.summary.append(
                     f"Captured {artifact.framework} training parameters from "
                     f"`{artifact.variable_name}`."
@@ -111,7 +115,7 @@ class TrainingSessionAnalyzer(Analyzer):
         if families:
             result.summary.append(f"Foundation-model profile: {', '.join(families).upper()}.")
 
-        result.trace.extend(extract_trace_events(namespace))
+        result.trace.extend(extract_trace_events(metric_evidence.trace_namespace))
         labels = (
             config.labels
             if config is not None and config.labels is not None
@@ -286,23 +290,6 @@ def _append_common_metric_summary(
         result.summary.append(f"Held-out test loss: {test_loss.last:.3f}.")
 
 
-def _trainer_for_config(
-    snapshot: NotebookSnapshot,
-    config: AnalysisConfig | None,
-    model_ref: object | None,
-) -> object | None:
-    if config is None or config.trainer is None:
-        return framework_source_for_model(snapshot, "huggingface", model_ref)
-    selector = config.trainer
-    if isinstance(selector, str):
-        if selector not in snapshot.raw_namespace:
-            raise ValueError(
-                f"trainer variable {selector!r} was not found in the notebook snapshot"
-            )
-        return cast(object, snapshot.raw_namespace[selector])
-    return selector
-
-
 def _append_training_profile_summary(
     result: AnalysisResult,
     profile: TrainingProfile,
@@ -372,19 +359,6 @@ def _first_present(namespace: dict[str, object], *names: str) -> Iterable[Any] |
         ):
             return value
     return None
-
-
-def _namespace_with_framework_artifacts(snapshot: NotebookSnapshot) -> dict[str, Any]:
-    namespace = dict(snapshot.raw_namespace)
-    for artifact in snapshot.framework_artifacts:
-        prefix = f"{artifact.variable_name}_{artifact.framework}"
-        if artifact.history:
-            namespace[f"{prefix}_history"] = artifact.history
-        if artifact.log_history:
-            namespace[f"{prefix}_log_history"] = list(artifact.log_history)
-        if artifact.latest_metrics:
-            namespace[f"{prefix}_metrics"] = artifact.latest_metrics
-    return namespace
 
 
 def _first_artifact_framework(snapshot: NotebookSnapshot) -> str | None:

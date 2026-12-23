@@ -27,6 +27,17 @@ concrete object. `metrics` and `labels` provide authoritative evidence when
 name-based inference is not appropriate. With `strict=True`, ambiguous automatic
 model selection raises instead of silently choosing one candidate.
 
+Explicit `metrics` is the complete authoritative metric mapping (even when
+empty), not an overlay on inferred histories. Without it, analysis and LLM/Agent
+context use the selected trainer or a framework history linked to the selected
+model. Different framework metric sources are never merged; `strict=True`
+also rejects multiple eligible histories. Without a linked source, an unrelated
+trainer is not used as a fallback. If no framework metric source has been
+identified, ordinary notebook histories remain supported. To include manually
+recorded metrics alongside framework history, supply the combined mapping
+explicitly. A latest-metric scalar from the same trainer cannot replace its
+recorded trajectory.
+
 ## Scale-aware training diagnostics (opt-in)
 
 TrainLens 0.22 introduces an optional, local and deterministic trend diagnostic.
