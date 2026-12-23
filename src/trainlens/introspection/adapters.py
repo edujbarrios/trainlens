@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from math import isfinite
 from typing import Any, Protocol, cast, runtime_checkable
 
-from trainlens.analyzers.metrics import extract_metric_observations
+from trainlens.analyzers.metrics import _coerce_integer_step, extract_metric_observations
 from trainlens.metric_names import is_held_out_metric_name
 from trainlens.models.metric import MetricSeries
 from trainlens.models.snapshot import FrameworkArtifact
@@ -364,13 +364,9 @@ def extract_framework_artifact(
 def _normalized_metrics(
     variable_name: str, container: str, value: object
 ) -> dict[str, MetricSeries]:
-    # Capture anomalies before the backwards-compatible adapter fields filter them.
+    # Capture original coordinates and anomalies before legacy fields filter them.
     prefix = "test_" if is_held_out_metric_name(variable_name) else ""
-    return {
-        name: series
-        for name, series in extract_metric_observations({f"{prefix}{container}": value}).items()
-        if series.non_finite is not None
-    }
+    return extract_metric_observations({f"{prefix}{container}": value})
 
 
 def _module_name(value: object) -> str:
@@ -538,27 +534,7 @@ def _coerce_float(value: object) -> float | None:
 
 
 def _coerce_int(value: object) -> int | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, ItemScalar):
-        try:
-            value = value.item()
-        except (AttributeError, RuntimeError, TypeError, ValueError):
-            return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value) if isfinite(value) and value.is_integer() else None
-    if isinstance(value, str | bytes | bytearray):
-        try:
-            return int(value)
-        except ValueError:
-            return None
-    try:
-        converted = int(cast(Any, value))
-    except (OverflowError, TypeError, ValueError):
-        return None
-    return converted
+    return _coerce_integer_step(value)
 
 
 def _looks_like_metric_key(key: str) -> bool:

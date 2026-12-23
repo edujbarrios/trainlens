@@ -35,7 +35,7 @@ class FrameworkArtifact:
     model_ref: Any | None = None
     confidence: float = 0.75
     reasons: tuple[str, ...] = ()
-    # Normalized series with anomalies detected before filtering framework histories.
+    # Normalized series preserving original coordinates and anomalies before filtering.
     normalized_metrics: dict[str, MetricSeries] = field(default_factory=dict)
 
 

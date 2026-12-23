@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from math import isfinite
 from typing import Any
 
-from trainlens.analyzers.metrics import normalize_container_metric
+from trainlens.analyzers.metrics import _coerce_integer_step, normalize_container_metric
 from trainlens.metric_names import is_held_out_metric_name
 from trainlens.models.trace import TraceEvent
 
@@ -36,35 +36,48 @@ def extract_trace_events(namespace: Mapping[str, Any], max_events: int = 8) -> l
         raise ValueError("max_events cannot be negative")
     if max_events == 0:
         return []
-    events: list[TraceEvent] = []
-    for name, value in namespace.items():
-        if _looks_like_trace_name(name):
-            events.extend(_events_from_value(value, held_out=is_held_out_metric_name(name)))
-
+    sources = [
+        (value, is_held_out_metric_name(name))
+        for name, value in namespace.items()
+        if _looks_like_trace_name(name)
+    ]
     trainer_state = namespace.get("trainer_state")
     if trainer_state is not None:
-        events.extend(_events_from_value(getattr(trainer_state, "log_history", None)))
-
+        sources.append((_safe_getattr(trainer_state, "log_history"), False))
     trainer = namespace.get("trainer")
     if trainer is not None:
-        state = getattr(trainer, "state", None)
-        events.extend(_events_from_value(getattr(state, "log_history", None)))
+        state = _safe_getattr(trainer, "state")
+        sources.append((_safe_getattr(state, "log_history"), False))
 
-    return events[-max_events:]
+    events: list[TraceEvent] = []
+    for value, held_out in reversed(sources):
+        events.extend(_recent_events(value, max_events - len(events), held_out=held_out))
+        if len(events) == max_events:
+            break
+    return list(reversed(events))
 
 
-def _events_from_value(value: Any, *, held_out: bool = False) -> list[TraceEvent]:
-    if hasattr(value, "log_history"):
-        value = value.log_history
+def _safe_getattr(value: Any, name: str, default: Any = None) -> Any:
+    try:
+        return getattr(value, name, default)
+    except Exception:
+        return default
+
+
+def _recent_events(value: Any, limit: int, *, held_out: bool = False) -> list[TraceEvent]:
+    """Collect at most limit events, newest first, without converting older records."""
+    value = _safe_getattr(value, "log_history", value)
     if isinstance(value, Mapping):
         return [_event_from_mapping(value, held_out=held_out)]
     if isinstance(value, Sequence) and not isinstance(value, str | bytes):
         events: list[TraceEvent] = []
-        for item in value:
+        for item in reversed(value):
             if isinstance(item, Mapping):
                 events.append(_event_from_mapping(item, held_out=held_out))
             elif isinstance(item, str):
                 events.append(TraceEvent(message=item))
+            if len(events) == limit:
+                break
         return events
     return []
 
@@ -83,7 +96,7 @@ def _event_from_mapping(entry: Mapping[Any, Any], *, held_out: bool = False) -> 
                 )
             metrics[metric_name] = numeric_value
     return TraceEvent(
-        step=_coerce_int(_first_present(entry, "step", "global_step")),
+        step=_coerce_integer_step(_first_present(entry, "step", "global_step")),
         epoch=_coerce_float(entry.get("epoch")),
         name=_coerce_str(_first_present(entry, "event", "name")),
         message=_coerce_str(_first_present(entry, "message", "msg")),
@@ -106,22 +119,6 @@ def _looks_like_trace_name(name: str) -> bool:
         or lower.endswith("_logs")
         or (is_held_out_metric_name(name) and lower.endswith("log_history"))
     )
-
-
-def _coerce_int(value: Any) -> int | None:
-    if isinstance(value, bool):
-        return None
-    if hasattr(value, "item"):
-        try:
-            value = value.item()
-        except (AttributeError, RuntimeError, TypeError, ValueError):
-            return None
-    if isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (OverflowError, TypeError, ValueError):
-        return None
 
 
 def _coerce_float(value: Any) -> float | None:

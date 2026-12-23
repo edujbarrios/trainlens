@@ -80,11 +80,16 @@ def collect_metric_evidence(
         artifact = max(candidates, key=lambda item: item.confidence)
         # A latest scalar is a fallback, not a replacement for a captured history.
         prefix = "test_" if is_held_out_metric_name(artifact.variable_name) else ""
-        series = extract_metric_observations({f"{prefix}metrics": artifact.latest_metrics or {}})
-        series.update(extract_metric_observations({f"{prefix}history": artifact.history}))
-        series.update(extract_metric_observations({f"{prefix}log_history": artifact.log_history}))
-        # These summaries were captured before the adapter discarded invalid points.
-        series.update(artifact.normalized_metrics)
+        series = dict(artifact.normalized_metrics)
+        if not series:
+            # Fallback for third-party or manually built framework artifacts.
+            series = extract_metric_observations(
+                {f"{prefix}metrics": artifact.latest_metrics or {}}
+            )
+            series.update(extract_metric_observations({f"{prefix}history": artifact.history}))
+            series.update(
+                extract_metric_observations({f"{prefix}log_history": artifact.log_history})
+            )
         notice = None
         if len(artifacts) > 1:
             notice = (

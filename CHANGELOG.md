@@ -2,7 +2,7 @@
 
 All notable changes to TrainLens will be documented here.
 
-## Unreleased
+## 0.22.2 - 2026-12-23
 
 - make live stagnation and divergence windows sparse-metric-aware, pair train/validation loss only at the same recorded step, and exclude non-finite, ambiguous-alias and held-out evidence from trend decisions
 - deduplicate non-finite events by individual evidence item per step, avoid metadata-triggered critical alerts, and preserve persistent warnings across unrelated metric updates
@@ -18,6 +18,10 @@ All notable changes to TrainLens will be documented here.
 - exclude held-out metrics from built-in training alerts and best-trajectory comparisons; clarify test-only use in LLM and Agent Mode evidence
 - isolate framework metric histories by selected model/trainer and share source selection with LLM and Agent Mode context
 - treat explicit AnalysisConfig metrics as authoritative, preserve full framework trajectories instead of overwriting them with last-value summaries, and reject ambiguous sources in strict mode
+
+- normalize recognized history containers once, avoid interpreting unrelated dataset records as metrics, and limit conversion of execution traces to the requested recent events
+- preserve original framework log coordinates across invalid or skipped observations; reject boolean, fractional, and overflowing step metadata instead of inventing steps
+- simplify the README and consolidate provider instructions in the LLM guide
 
 ## 0.22.1 - 2026-12-12
 

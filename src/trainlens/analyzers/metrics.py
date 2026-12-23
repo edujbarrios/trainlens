@@ -88,28 +88,29 @@ def extract_metric_observations(namespace: Mapping[str, Any]) -> dict[str, Metri
     """Normalize histories, including metrics consisting entirely of non-finite values."""
 
     candidates: dict[str, MetricSeries] = {}
+    containers: dict[str, dict[str, MetricSeries]] = {}
+    priority = (
+        "history", "training_history", "metrics", "train_metrics",
+        "validation_metrics", "val_metrics", "eval_metrics", "test_metrics",
+        "testing_metrics", "holdout_metrics", "pytorch_metrics",
+        "callback_metrics", "logged_metrics",
+    )
     for name, value in namespace.items():
-        if _looks_like_history_name(name):
-            candidates.update(
-                _series_from_mapping(value, default_split=_container_split(name))
-            )
+        history_like = _looks_like_history_name(name)
+        if not (history_like or _looks_like_scalar_metric_name(name)):
+            # Do not materialize unrelated arrays or dataset records.
+            continue
+        if history_like:
+            mapped = _series_from_mapping(value, default_split=_container_split(name))
+            if name in priority:
+                containers[name] = mapped
+            if mapped:
+                candidates.update(mapped)
+                continue
         candidates.update(_series_from_named_value(name, value))
-    for key, split in (
-        ("history", None),
-        ("training_history", "train"),
-        ("metrics", None),
-        ("train_metrics", "train"),
-        ("validation_metrics", "validation"),
-        ("val_metrics", "validation"),
-        ("eval_metrics", "validation"),
-        ("test_metrics", "test"),
-        ("testing_metrics", "test"),
-        ("holdout_metrics", "test"),
-        ("pytorch_metrics", None),
-        ("callback_metrics", None),
-        ("logged_metrics", None),
-    ):
-        candidates.update(_series_from_mapping(namespace.get(key), default_split=split))
+    # Preserve established explicit-container precedence without re-reading them.
+    for key in priority:
+        candidates.update(containers.get(key, {}))
     return candidates
 
 
@@ -300,8 +301,14 @@ def _series_from_log_history(
     for index, entry in enumerate(value, start=1):
         if not isinstance(entry, Mapping):
             continue
-        step = _observation_step(entry, index)
         recorded_step = _observation_step(entry, None)
+        step = (
+            index
+            if recorded_step is None and not any(
+                name in entry for name in ("step", "global_step", "epoch")
+            )
+            else recorded_step
+        )
         for key, raw_value in entry.items():
             if key in {"step", "global_step", "epoch", "event", "name", "message", "msg"}:
                 continue
@@ -348,13 +355,18 @@ def _coerce_integer_step(value: Any) -> int | None:
             value = item()
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value) if isfinite(value) and value.is_integer() else None
+    if isinstance(value, bool):
+        return None
     try:
-        return int(value)
-    except (OverflowError, TypeError, ValueError):
+        if isinstance(value, int):
+            return value if isfinite(value) else None
+        if isinstance(value, float):
+            return int(value) if isfinite(value) and value.is_integer() else None
+        converted = int(value)
+        if not isinstance(value, str | bytes | bytearray) and converted != value:
+            return None
+        return converted if isfinite(converted) else None
+    except (OverflowError, RuntimeError, TypeError, ValueError):
         return None
 
 

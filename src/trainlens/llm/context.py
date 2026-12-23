@@ -105,7 +105,7 @@ def build_llm_notebook_context_from_snapshot(
     metric_variable_names = {
         name
         for name, value in snapshot.raw_namespace.items()
-        if extract_metric_observations({name: value})
+        if include_values and extract_metric_observations({name: value})
     }
     metrics = {
         name: series.last
