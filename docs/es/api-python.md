@@ -27,6 +27,61 @@ objeto concreto. `metrics` y `labels` permiten aportar evidencia autoritativa.
 Con `strict=True`, una selección automática ambigua produce un error en vez de
 elegir silenciosamente el primer candidato.
 
+`metrics` aporta el conjunto completo de métricas, incluso si está vacío; no
+se mezcla con historiales inferidos. Sin esta opción, el análisis y el contexto
+LLM/Agent utilizan el trainer elegido o un historial de framework vinculado al
+modelo seleccionado. No se combinan fuentes de distintos entrenamientos y
+`strict=True` también rechaza varios historiales elegibles. Si no se encuentra
+una fuente vinculada, no se usan las métricas de otro trainer. Cuando no hay
+fuentes de métricas de frameworks, se siguen admitiendo historiales ordinarios
+del cuaderno. Para añadir métricas manuales a un historial del framework,
+proporciona el conjunto completo explícitamente.
+
+## Protección del conjunto de test
+
+Los nombres `test_loss`, `loss/test`, `loss_test`, `holdout_loss` y
+`held_out_loss` identifican evidencia reservada. Un contenedor `test_metrics`
+o `test_logs` mantiene ese rol incluso si el framework devuelve `eval_loss`.
+La selección de checkpoints, los objetivos/restricciones de Pareto y leaderboard,
+las recomendaciones de experimentos y `parameter_effects()` no aceptan métricas
+de test como objetivos de optimización. Utiliza validación o entrenamiento.
+
+El resultado de test sigue disponible para informes, gráficos, comparación final
+y comprobaciones de evaluación en CI. El monitor no genera alertas de entrenamiento
+basadas en test. Los agentes reciben instrucciones de no optimizar con test; la
+verificación de citas no garantiza que el plan sea científicamente válido.
+TrainLens no puede inferir de qué dataset procede una métrica sin etiqueta.
+
+## Diagnóstico retrospectivo de valores no finitos
+
+```python
+result = analyze({"history": {"loss": [1.0, float("nan"), 0.6, float("inf")]}})
+series = result.metric_series["loss"]
+print(series.non_finite)  # recuentos, posiciones y pasos registrados
+print(series.last)        # None: la última observación numérica no es válida
+```
+
+TrainLens registra NaN e infinito positivo/negativo incluso cuando todas las
+observaciones son inválidas. Genera señales críticas en entrenamiento/validación
+y avisos de evaluación final en test, sin recomendar ajustes basados en test.
+Conserva las observaciones finitas y un resumen acotado de las anomalías
+(posiciones numéricas desde 1 y pasos reales cuando existen). No reconstruye
+los datos originales ni determina automáticamente la causa.
+
+Si el último valor numérico no es finito, no se presenta el último valor válido
+como métrica final. Los diagnósticos de tendencia y los resúmenes de mejor
+trayectoria se omiten para series afectadas. Los gráficos identifican los puntos
+finitos sin unirlos ni marcar el mejor punto de validación.
+Para seleccionar checkpoints, revisa las anomalías y usa las observaciones
+originales sin filtrar. Para métricas personalizadas, utiliza un diccionario
+`metrics` o `AnalysisConfig.metrics`; los arrays arbitrarios del cuaderno no
+se interpretan automáticamente como métricas.
+
+Los runs normales conservan el esquema JSON 1; los runs con anomalías usan
+el esquema 2, que preserva el resumen al recuperar la ejecución en Agent Mode.
+Versiones anteriores rechazan el esquema 2 para evitar interpretar un valor
+finito anterior como resultado final.
+
 ## Informes con LLM
 
 ```python

@@ -54,6 +54,13 @@ indicate validation over-selection, split mismatch, or distribution shift. If
 validation evidence exists but no test result is detected, TrainLens can recommend
 a final held-out evaluation.
 
+The held-out role takes precedence when a framework reports a key such as
+`eval_loss` inside `test_metrics` or `test_logs`. This remains `test_loss`,
+including when the log contains explicit steps. Aliases such as `loss/test`,
+`loss_test`, `holdout_loss` and `held-out/loss` are also reserved for
+held-out evidence. Use these names only for a genuine held-out split; TrainLens
+cannot determine which dataset produced an unlabeled metric.
+
 ## Plot learning curves
 
 Plots are installed automatically with `pip install trainlens`.

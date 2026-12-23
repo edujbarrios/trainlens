@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import Literal, TypeAlias
 
+from trainlens.metric_names import require_tuning_metric
 from trainlens.metric_semantics import metric_bounds, metric_direction
 
 ParameterValue: TypeAlias = str | int | float | bool | None
@@ -92,6 +93,7 @@ def suggest_next_experiment(
         if any(name in run.metrics for run in runs for name in _OBJECTIVE_PRIORITY):
             raise ValueError("supported objective metrics are non-finite or non-numeric")
         raise ValueError("no supported objective metric was found; pass objective_metric")
+    require_tuning_metric(objective)
     direction = metric_direction(objective)
     if direction is None:
         raise ValueError(f"cannot infer whether {objective!r} should increase or decrease")
@@ -140,6 +142,10 @@ def pareto_front(
 ) -> tuple[ExperimentRun, ...]:
     """Return non-dominated runs that satisfy all hard constraints."""
 
+    for objective in objectives:
+        require_tuning_metric(objective.metric)
+    for constraint in constraints:
+        require_tuning_metric(constraint.metric)
     if not runs:
         return ()
     if not objectives:
@@ -216,6 +222,8 @@ def experiment_config(
 ) -> dict[str, ParameterValue]:
     """Build an executable parameter mapping with recommendation changes applied."""
 
+    for criterion in recommendation.success_criteria:
+        require_tuning_metric(criterion.metric)
     config = dict(base_parameters or {})
     config.update(recommendation.changes)
     return config

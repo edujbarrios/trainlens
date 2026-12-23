@@ -42,7 +42,11 @@ def diagnose_trend(
     if not isfinite(noise_multiplier) or noise_multiplier < 0:
         raise ValueError("noise_multiplier must be finite and non-negative")
     values = series.values
-    if len(values) < window or not all(isfinite(v) for v in values):
+    if (
+        series.non_finite is not None
+        or len(values) < window
+        or not all(isfinite(v) for v in values)
+    ):
         return None
     tail = values[-window:]
     changes = [right - left for left, right in zip(values, values[1:], strict=False)]

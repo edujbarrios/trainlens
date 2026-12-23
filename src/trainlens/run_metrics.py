@@ -5,13 +5,18 @@ from __future__ import annotations
 import re
 from math import isfinite
 
+from trainlens.metric_names import (
+    TEST_SPLIT_ALIASES,
+    held_out_metric_base,
+    is_held_out_metric_name,
+)
 from trainlens.models.metric import MetricSeries
 from trainlens.models.run import TrainingRun
 
 _SPLIT_PREFIXES = {
     "train": ("train", "training"),
     "validation": ("validation", "val", "valid", "eval"),
-    "test": ("test", "testing", "holdout", "heldout", "held_out"),
+    "test": TEST_SPLIT_ALIASES,
 }
 
 
@@ -22,6 +27,11 @@ def qualified_metric_name(series: MetricSeries) -> str:
     if not name:
         raise ValueError("metric series name must be non-empty")
     split = _normalize_split(series.split)
+    test_base = held_out_metric_base(name)
+    if test_base is not None:
+        if split is not None and split != "test":
+            raise ValueError(f"metric {name!r} conflicts with split {series.split!r}")
+        return f"test_{test_base}" if test_base else "test"
     normalized = _normalize_name(name)
     for canonical, prefixes in _SPLIT_PREFIXES.items():
         for prefix in sorted(prefixes, key=len, reverse=True):
@@ -42,11 +52,7 @@ def is_held_out_test_metric(series: MetricSeries, metric: str | None = None) -> 
     for name in (series.name, metric):
         if name is None:
             continue
-        normalized = _normalize_name(name)
-        if any(
-            normalized == prefix or normalized.startswith(f"{prefix}_")
-            for prefix in _SPLIT_PREFIXES["test"]
-        ):
+        if is_held_out_metric_name(name):
             return True
     return False
 
@@ -105,9 +111,15 @@ def metric_namespace_from_run(run: TrainingRun) -> dict[str, object]:
     metric_series_by_name(run)
     namespace: dict[str, object] = {}
     for series_index, series in enumerate(run.metrics, start=1):
+        name = qualified_metric_name(series)
+        safe_name = re.sub(r"[^a-zA-Z0-9_]+", "_", name).strip("_") or "metric"
+        if series.non_finite is not None:
+            # Preserve the bounded anomaly summary without fabricating raw NaN
+            # events or losing it when the run is re-analyzed by Agent Mode.
+            namespace[f"trainlens_run_{series_index}_{safe_name}_metrics"] = {name: series}
+            continue
         if not series.values:
             continue
-        name = qualified_metric_name(series)
         history: list[dict[str, int | float | None]] = []
         for index, value in enumerate(series.values):
             entry: dict[str, int | float | None] = {name: value}
@@ -118,7 +130,6 @@ def metric_namespace_from_run(run: TrainingRun) -> dict[str, object]:
                 else:
                     entry["step"] = step
             history.append(entry)
-        safe_name = re.sub(r"[^a-zA-Z0-9_]+", "_", name).strip("_") or "metric"
         namespace[f"trainlens_run_{series_index}_{safe_name}_log_history"] = history
     return namespace
 
@@ -131,7 +142,7 @@ def _normalize_split(split: str | None) -> str | None:
         return "train"
     if normalized in {"validation", "val", "valid", "eval"}:
         return "validation"
-    if normalized in {"test", "testing", "holdout", "heldout", "held_out"}:
+    if normalized in TEST_SPLIT_ALIASES:
         return "test"
     return normalized
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from trainlens.models.metric import MetricSeries
+
 
 @dataclass(frozen=True)
 class VariableInfo:
@@ -33,6 +35,8 @@ class FrameworkArtifact:
     model_ref: Any | None = None
     confidence: float = 0.75
     reasons: tuple[str, ...] = ()
+    # Normalized series preserving original coordinates and anomalies before filtering.
+    normalized_metrics: dict[str, MetricSeries] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

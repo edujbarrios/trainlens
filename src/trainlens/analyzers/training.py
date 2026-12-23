@@ -8,7 +8,8 @@ from typing import Any, cast
 from trainlens.adaptive import diagnose_trend
 from trainlens.analysis_config import AnalysisConfig
 from trainlens.analyzers.base import Analyzer
-from trainlens.analyzers.metrics import extract_metric_series, metric_splits
+from trainlens.analyzers.evidence import collect_metric_evidence
+from trainlens.analyzers.metrics import metric_splits
 from trainlens.analyzers.traces import extract_trace_events
 from trainlens.heuristics import (
     detect_class_imbalance,
@@ -30,10 +31,11 @@ from trainlens.heuristics.vlm_training import (
     vlm_training_recommendations,
 )
 from trainlens.introspection.models import ModelCandidate
-from trainlens.introspection.selection import framework_source_for_model
-from trainlens.models.analysis import AnalysisResult, Recommendation, Signal
+from trainlens.introspection.selection import trainer_for_model
+from trainlens.models.analysis import AnalysisResult, EvidenceRef, Recommendation, Signal
 from trainlens.models.metric import MetricSeries
 from trainlens.models.snapshot import NotebookSnapshot
+from trainlens.run_metrics import is_held_out_test_metric
 from trainlens.training_profile import TrainingProfile, inspect_training_profile
 
 
@@ -49,10 +51,10 @@ class TrainingSessionAnalyzer(Analyzer):
         *,
         config: AnalysisConfig | None = None,
     ) -> AnalysisResult:
-        namespace = _namespace_with_framework_artifacts(snapshot)
-        if config is not None and config.metrics is not None:
-            namespace["trainlens_explicit_metrics"] = config.metrics
-        metric_series = extract_metric_series(namespace)
+        namespace = snapshot.raw_namespace
+        model_ref = model.object_ref if model else _first_artifact_model_ref(snapshot)
+        metric_evidence = collect_metric_evidence(snapshot, model_ref, config)
+        metric_series = metric_evidence.series
         accuracy = metric_splits(metric_series, "accuracy")
         loss = metric_splits(metric_series, "loss")
         train_acc = accuracy.get("train")
@@ -63,8 +65,7 @@ class TrainingSessionAnalyzer(Analyzer):
         test_loss = loss.get("test")
         framework = model.framework if model else _first_artifact_framework(snapshot)
         model_name = model.display_name if model else _first_artifact_model_name(snapshot)
-        model_ref = model.object_ref if model else _first_artifact_model_ref(snapshot)
-        trainer = _trainer_for_config(snapshot, config, model_ref)
+        trainer = trainer_for_model(snapshot, model_ref, config, metric_evidence.artifact)
         training_profile = inspect_training_profile(
             model_ref,
             trainer=trainer,
@@ -72,6 +73,7 @@ class TrainingSessionAnalyzer(Analyzer):
         )
         result = AnalysisResult(model_name=model_name, framework=framework)
         result.metric_series.update(metric_series)
+        result.signals.extend(_non_finite_signals(metric_series))
         families = detect_foundation_architecture(model_ref, namespace)
 
         if model:
@@ -86,12 +88,16 @@ class TrainingSessionAnalyzer(Analyzer):
         else:
             result.summary.append("No trained model object was confidently detected.")
 
+        if metric_evidence.notice:
+            result.summary.append(metric_evidence.notice)
         for artifact in snapshot.framework_artifacts:
-            if artifact.history or artifact.log_history or artifact.latest_metrics:
+            if artifact is metric_evidence.artifact:
                 result.summary.append(
                     f"Adapted {artifact.framework} metrics from `{artifact.variable_name}`."
                 )
-            elif artifact.training_parameters:
+            elif artifact.training_parameters and (
+                artifact.model_ref is None or artifact.model_ref is model_ref
+            ):
                 result.summary.append(
                     f"Captured {artifact.framework} training parameters from "
                     f"`{artifact.variable_name}`."
@@ -111,7 +117,7 @@ class TrainingSessionAnalyzer(Analyzer):
         if families:
             result.summary.append(f"Foundation-model profile: {', '.join(families).upper()}.")
 
-        result.trace.extend(extract_trace_events(namespace))
+        result.trace.extend(extract_trace_events(metric_evidence.trace_namespace))
         labels = (
             config.labels
             if config is not None and config.labels is not None
@@ -171,6 +177,22 @@ class TrainingSessionAnalyzer(Analyzer):
     def _recommendations(self, result: AnalysisResult) -> list[Recommendation]:
         recommendations: list[Recommendation] = []
         titles = {signal.title for signal in result.signals}
+        if "Non-finite training metric" in titles:
+            recommendations.append(
+                Recommendation(
+                    action=(
+                        "Investigate the first non-finite observation before interpreting "
+                        "training trends or tuning: inspect input batches, loss and gradient "
+                        "calculations, and numerical precision."
+                    ),
+                    rationale=(
+                        "NaN or infinite values indicate a numerical problem in the recorded "
+                        "training/validation evidence; the remaining finite points alone "
+                        "cannot establish stability."
+                    ),
+                    confidence=0.95,
+                )
+            )
         if "Possible overfitting" in titles:
             recommendations.append(
                 Recommendation(
@@ -208,7 +230,7 @@ class TrainingSessionAnalyzer(Analyzer):
                 )
             )
         has_validation = any(name.startswith("validation_") for name in result.metrics)
-        has_test = any(name.startswith("test_") for name in result.metrics)
+        has_test = any(is_held_out_test_metric(series) for series in result.metric_series.values())
         if has_validation and not has_test:
             recommendations.append(
                 Recommendation(
@@ -234,14 +256,58 @@ class TrainingSessionAnalyzer(Analyzer):
         return recommendations
 
 
+def _non_finite_signals(metric_series: Mapping[str, MetricSeries]) -> list[Signal]:
+    signals: list[Signal] = []
+    for name, series in sorted(metric_series.items()):
+        anomaly = series.non_finite
+        if anomaly is None:
+            continue
+        test = is_held_out_test_metric(series)
+        location = f"numeric observations {anomaly.first_position}–{anomaly.last_position}"
+        if anomaly.first_step is not None or anomaly.last_step is not None:
+            location += (
+                f" (first recorded step={anomaly.first_step}, "
+                f"last recorded step={anomaly.last_step})"
+            )
+        detail = (
+            f"{name}: {anomaly.count} non-finite observation(s) "
+            f"(NaN={anomaly.nan_count}, +Infinity={anomaly.positive_infinity_count}, "
+            f"-Infinity={anomaly.negative_infinity_count}) at {location}. "
+        )
+        if anomaly.final_invalid:
+            detail += "The final numeric observation is invalid; no final metric is reported. "
+        else:
+            detail += "Later finite observations exist; this does not establish stability. "
+        detail += (
+            "Held-out test evaluation evidence only."
+            if test else "Trend diagnostics are skipped for this incomplete trajectory."
+        )
+        signals.append(
+            Signal(
+                title="Non-finite held-out test metric" if test else "Non-finite training metric",
+                detail=detail,
+                severity="warning" if test else "critical",
+                evidence=(f"metric={name}", f"non_finite_count={anomaly.count}"),
+                evidence_refs=(
+                    EvidenceRef(
+                        source="metric_history",
+                        detail=location,
+                        metric=name,
+                        start_step=anomaly.first_step,
+                        end_step=anomaly.last_step,
+                    ),
+                ),
+            )
+        )
+    return signals
+
+
 def _record_latest_metrics(
     result: AnalysisResult, metric_series: Mapping[str, MetricSeries]
 ) -> None:
     """Promote every detected final metric into the structured analysis result."""
 
     for name, series in sorted(metric_series.items()):
-        if series.last is None:
-            continue
         output_name = name
         if series.split is None and (
             name in {"loss", "accuracy"}
@@ -249,7 +315,10 @@ def _record_latest_metrics(
             or f"test_{name}" in metric_series
         ):
             output_name = f"train_{name}"
-        result.metrics[output_name] = series.last
+        if series.last is None:
+            result.metrics.pop(output_name, None)
+        else:
+            result.metrics[output_name] = series.last
 
 
 def _append_common_metric_summary(
@@ -284,23 +353,6 @@ def _append_common_metric_summary(
             result.summary.append(f"Final validation loss: {validation_loss.last:.3f}.")
     if test_loss and test_loss.last is not None:
         result.summary.append(f"Held-out test loss: {test_loss.last:.3f}.")
-
-
-def _trainer_for_config(
-    snapshot: NotebookSnapshot,
-    config: AnalysisConfig | None,
-    model_ref: object | None,
-) -> object | None:
-    if config is None or config.trainer is None:
-        return framework_source_for_model(snapshot, "huggingface", model_ref)
-    selector = config.trainer
-    if isinstance(selector, str):
-        if selector not in snapshot.raw_namespace:
-            raise ValueError(
-                f"trainer variable {selector!r} was not found in the notebook snapshot"
-            )
-        return cast(object, snapshot.raw_namespace[selector])
-    return selector
 
 
 def _append_training_profile_summary(
@@ -372,19 +424,6 @@ def _first_present(namespace: dict[str, object], *names: str) -> Iterable[Any] |
         ):
             return value
     return None
-
-
-def _namespace_with_framework_artifacts(snapshot: NotebookSnapshot) -> dict[str, Any]:
-    namespace = dict(snapshot.raw_namespace)
-    for artifact in snapshot.framework_artifacts:
-        prefix = f"{artifact.variable_name}_{artifact.framework}"
-        if artifact.history:
-            namespace[f"{prefix}_history"] = artifact.history
-        if artifact.log_history:
-            namespace[f"{prefix}_log_history"] = list(artifact.log_history)
-        if artifact.latest_metrics:
-            namespace[f"{prefix}_metrics"] = artifact.latest_metrics
-    return namespace
 
 
 def _first_artifact_framework(snapshot: NotebookSnapshot) -> str | None:

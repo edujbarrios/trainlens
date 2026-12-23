@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from math import isfinite
+
 from trainlens.metric_semantics import metric_direction
 from trainlens.models.analysis import Signal
 from trainlens.models.metric import MetricSeries
+from trainlens.run_metrics import is_held_out_test_metric
 
 
 def detect_overfitting(
@@ -17,6 +20,8 @@ def detect_overfitting(
     """
 
     if train is None or validation is None or train.last is None or validation.last is None:
+        return None
+    if is_held_out_test_metric(train) or is_held_out_test_metric(validation):
         return None
     direction = metric_direction(validation.name) or metric_direction(train.name)
     if direction is None:
@@ -74,7 +79,11 @@ def detect_test_shift(
 
 
 def detect_validation_instability(series: MetricSeries | None) -> Signal | None:
-    if series is None or len(series.values) < 4:
+    if (
+        series is None or is_held_out_test_metric(series)
+        or series.non_finite is not None or len(series.values) < 4
+        or not all(isfinite(value) for value in series.values)
+    ):
         return None
     if series.volatility > 0.05:
         return Signal(
@@ -87,7 +96,10 @@ def detect_validation_instability(series: MetricSeries | None) -> Signal | None:
 
 
 def detect_convergence(series: MetricSeries | None) -> Signal | None:
-    if series is None or series.recent_slope is None:
+    if (
+        series is None or is_held_out_test_metric(series) or series.recent_slope is None
+        or not all(isfinite(value) for value in series.values)
+    ):
         return None
     if abs(series.recent_slope) <= 0.005 and len(series.values) >= 4:
         return Signal(

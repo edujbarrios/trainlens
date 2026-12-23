@@ -6,6 +6,9 @@ from collections.abc import Mapping, Sequence
 from math import isfinite
 from typing import Any, Protocol, cast, runtime_checkable
 
+from trainlens.analyzers.metrics import _coerce_integer_step, extract_metric_observations
+from trainlens.metric_names import is_held_out_metric_name
+from trainlens.models.metric import MetricSeries
 from trainlens.models.snapshot import FrameworkArtifact
 
 _MAX_ARRAY_LIKE_POINTS = 100_000
@@ -49,16 +52,25 @@ class KerasHistoryAdapter:
         )
 
     def extract(self, variable_name: str, value: object) -> FrameworkArtifact | None:
-        history = _history_mapping(getattr(value, "history", None))
-        if not history:
+        raw_history = getattr(value, "history", None)
+        history = _history_mapping(raw_history)
+        normalized = _normalized_metrics(variable_name, "history", raw_history)
+        if not history and not normalized:
             return None
+        try:
+            model_ref = getattr(value, "model", None)
+        except Exception:
+            model_ref = None
         return FrameworkArtifact(
             variable_name=variable_name,
             framework="keras",
             type_name=value.__class__.__name__,
             history=history,
+            model_name=_display_name(model_ref),
+            model_ref=model_ref,
             confidence=0.86,
             reasons=("has Keras-style history mapping",),
+            normalized_metrics=normalized,
         )
 
 
@@ -87,12 +99,12 @@ class HuggingFaceTrainerAdapter:
 
     def extract(self, variable_name: str, value: object) -> FrameworkArtifact | None:
         state = getattr(value, "state", None)
-        log_history = _log_history(
-            _preferred_value(
-                getattr(state, "log_history", None), getattr(value, "log_history", None)
-            )
+        raw_history = _preferred_value(
+            getattr(state, "log_history", None), getattr(value, "log_history", None)
         )
-        if not log_history:
+        log_history = _log_history(raw_history)
+        normalized = _normalized_metrics(variable_name, "log_history", raw_history)
+        if not log_history and not normalized:
             return None
         model_ref = getattr(value, "model", None)
         metadata = _trainer_args_metadata(getattr(value, "args", None))
@@ -107,6 +119,7 @@ class HuggingFaceTrainerAdapter:
             model_ref=model_ref,
             confidence=0.9,
             reasons=("has Trainer log history", *metadata),
+            normalized_metrics=normalized,
         )
 
 
@@ -139,7 +152,14 @@ class LightningTrainerAdapter:
             "progress_bar_metrics",
         )
         latest_metrics = _metric_mapping(metrics)
-        if not latest_metrics:
+        step = _coerce_int(getattr(value, "global_step", None))
+        if metrics is not None and step is not None:
+            normalized = _normalized_metrics(
+                variable_name, "log_history", [{**metrics, "step": step}]
+            )
+        else:
+            normalized = _normalized_metrics(variable_name, "metrics", metrics)
+        if not latest_metrics and not normalized:
             return None
         model_ref = _first_not_none(
             getattr(value, "lightning_module", None),
@@ -156,6 +176,7 @@ class LightningTrainerAdapter:
             model_ref=model_ref,
             confidence=0.84,
             reasons=("has Lightning metric mappings",),
+            normalized_metrics=normalized,
         )
 
 
@@ -340,6 +361,14 @@ def extract_framework_artifact(
     return None
 
 
+def _normalized_metrics(
+    variable_name: str, container: str, value: object
+) -> dict[str, MetricSeries]:
+    # Capture original coordinates and anomalies before legacy fields filter them.
+    prefix = "test_" if is_held_out_metric_name(variable_name) else ""
+    return extract_metric_observations({f"{prefix}{container}": value})
+
+
 def _module_name(value: object) -> str:
     return getattr(value.__class__, "__module__", "") or ""
 
@@ -495,35 +524,17 @@ def _coerce_float(value: object) -> float | None:
             value = value.item()
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return None
+    if isinstance(value, bool):
+        return None
     try:
         numeric = float(cast(Any, value))
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return None
     return numeric if isfinite(numeric) else None
 
 
 def _coerce_int(value: object) -> int | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, ItemScalar):
-        try:
-            value = value.item()
-        except (AttributeError, RuntimeError, TypeError, ValueError):
-            return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value) if isfinite(value) and value.is_integer() else None
-    if isinstance(value, str | bytes | bytearray):
-        try:
-            return int(value)
-        except ValueError:
-            return None
-    try:
-        converted = int(cast(Any, value))
-    except (OverflowError, TypeError, ValueError):
-        return None
-    return converted
+    return _coerce_integer_step(value)
 
 
 def _looks_like_metric_key(key: str) -> bool:

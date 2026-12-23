@@ -37,6 +37,21 @@ provider = OpenAICompatibleProvider.from_values(
 `from_values()` removes a trailing slash from the base URL and accepts an
 optional `timeout_seconds` argument.
 
+### Example: Ollama on your machine
+
+Install [Ollama](https://ollama.com/download) and pull a model, for example:
+
+```bash
+ollama pull llama3.2
+ollama list
+```
+
+If Ollama is not already running, start `ollama serve` in a separate terminal.
+Set `TRAINLENS_LLM_BASE_URL=http://localhost:11434/v1` and
+`TRAINLENS_LLM_MODEL` to the exact installed model name. Local Ollama normally
+does not require a key. Do not append `/chat/completions` to the base URL.
+TrainLens does not download models or run a model server itself.
+
 ## Configure through environment variables
 
 You can instead configure the provider before starting the notebook:
@@ -59,6 +74,13 @@ placing the key itself in an environment variable. TrainLens reads the
 UTF-8 file when a provider is configured. A non-empty `TRAINLENS_LLM_API_KEY`
 takes precedence if both are present; a missing, empty, multiline, or
 oversized secret file fails safely without printing its contents.
+
+For notebooks, enter a hosted provider key with Python's
+`getpass.getpass()` instead of hard-coding it in a cell. TrainLens reads
+`TRAINLENS_LLM_API_KEY`, not `OPENAI_API_KEY` automatically. Do not commit keys
+or print them in logs. The repository provides an [example environment file](../../.env.example);
+TrainLens does not load `.env` automatically. Source a trusted local file
+before starting Jupyter, or configure the variables in the notebook kernel.
 
 Then construct the configured provider explicitly when useful:
 

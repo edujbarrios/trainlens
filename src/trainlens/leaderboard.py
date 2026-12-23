@@ -70,11 +70,11 @@ def leaderboard(
     _ensure_unique_ids(runs)
     objective_tuple = tuple(objectives)
     constraint_tuple = tuple(constraints)
-    direction = _objective_direction(objective_tuple[0])
     experiments = tuple(_as_experiment_run(run) for run in runs)
     frontier_ids = {
         run.name for run in pareto_front(experiments, objective_tuple, constraints=constraint_tuple)
     }
+    direction = _objective_direction(objective_tuple[0])
     primary = objective_tuple[0].metric
     prepared: list[tuple[TrainingRun, dict[str, float], bool, tuple[str, ...]]] = []
     for run in runs:

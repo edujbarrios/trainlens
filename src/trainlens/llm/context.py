@@ -7,14 +7,15 @@ from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from trainlens.analysis_config import AnalysisConfig
-from trainlens.analyzers.metrics import extract_metric_series
+from trainlens.analyzers.evidence import collect_metric_evidence
+from trainlens.analyzers.metrics import extract_metric_observations
 from trainlens.history import summarize_metric_history
 from trainlens.introspection import NotebookInspector
-from trainlens.introspection.selection import framework_source_for_model
+from trainlens.introspection.selection import trainer_for_model
 from trainlens.models.analysis import AnalysisResult
 from trainlens.models.metric import MetricSeries
 from trainlens.models.snapshot import NotebookSnapshot
-from trainlens.pipeline import analyze_snapshot
+from trainlens.pipeline import analyze_snapshot, select_model_candidate
 from trainlens.security import sanitize_value
 from trainlens.training_profile import inspect_training_profile
 
@@ -91,21 +92,20 @@ def build_llm_notebook_context_from_snapshot(
 
     inspector = NotebookInspector()
     candidates = inspector.find_models(snapshot)
-    model_ref = _selected_model_ref(snapshot, candidates, analysis_config)
-    trainer = _selected_trainer(snapshot, model_ref, analysis_config)
+    model = select_model_candidate(snapshot, candidates, analysis_config)
+    model_ref = model.object_ref if model else _first_artifact_model_ref(snapshot)
+    metric_evidence = collect_metric_evidence(snapshot, model_ref, analysis_config)
+    trainer = trainer_for_model(snapshot, model_ref, analysis_config, metric_evidence.artifact)
     training_profile = inspect_training_profile(
         model_ref,
         trainer=trainer,
         namespace=snapshot.raw_namespace,
     )
-    metric_namespace = _namespace_with_framework_metrics(snapshot)
-    if analysis_config is not None and analysis_config.metrics is not None:
-        metric_namespace["trainlens_explicit_metrics"] = analysis_config.metrics
-    metric_series = extract_metric_series(metric_namespace)
+    metric_series = metric_evidence.series
     metric_variable_names = {
         name
-        for name, value in metric_namespace.items()
-        if extract_metric_series({name: value})
+        for name, value in snapshot.raw_namespace.items()
+        if include_values and extract_metric_observations({name: value})
     }
     metrics = {
         name: series.last
@@ -117,6 +117,8 @@ def build_llm_notebook_context_from_snapshot(
         "",
         "Use this evidence to generate the training report. "
         "Do not add facts that are not present.",
+        "Held-out test metrics are final evaluation evidence only. Do not use them "
+        "to choose checkpoints, hyperparameters, or success criteria for tuning.",
         "Treat the TrainLens deterministic findings below as conclusions already "
         "derived by the local analyzer; explain them and their evidence rather than "
         "silently replacing them.",
@@ -125,7 +127,11 @@ def build_llm_notebook_context_from_snapshot(
 
     # Curves and deterministic findings are the highest-value evidence, so they are
     # rendered before accessory notebook metadata when a global character budget applies.
-    metric_items = sorted(metric_series.items())
+    if metric_evidence.notice:
+        lines.extend([metric_evidence.notice, ""])
+    metric_items = sorted(
+        metric_series.items(), key=lambda item: (item[1].non_finite is None, item[0])
+    )
     if metric_items:
         lines.extend(["## Metric Series", ""])
         for name, series in metric_items[: policy.max_metric_series]:
@@ -187,7 +193,9 @@ def build_llm_notebook_context_from_snapshot(
         lines.append("")
 
     training_artifacts = [
-        artifact for artifact in snapshot.framework_artifacts if artifact.training_parameters
+        artifact for artifact in snapshot.framework_artifacts
+        if artifact.training_parameters
+        and (artifact.model_ref is None or artifact.model_ref is model_ref)
     ]
     if training_artifacts:
         lines.extend(["## Training Parameters", ""])
@@ -337,48 +345,25 @@ def _render_deterministic_findings(result: AnalysisResult) -> list[str]:
     return lines
 
 
-def _selected_model_ref(
-    snapshot: NotebookSnapshot,
-    candidates: list[Any],
-    config: AnalysisConfig | None,
-) -> object | None:
-    if config is not None and config.model is not None:
-        if isinstance(config.model, str):
-            if config.model not in snapshot.raw_namespace:
-                raise ValueError(
-                    f"model variable {config.model!r} was not found in the notebook snapshot"
-                )
-            return cast(object, snapshot.raw_namespace[config.model])
-        return config.model
-    if config is not None and config.strict and len(candidates) > 1:
-        names = ", ".join(candidate.variable_name for candidate in candidates)
-        raise ValueError(
-            "multiple model candidates detected; select one explicitly with "
-            f"AnalysisConfig(model=...). Candidates: {names}"
-        )
-    return candidates[0].object_ref if candidates else _first_artifact_model_ref(snapshot)
-
-
-def _selected_trainer(
-    snapshot: NotebookSnapshot,
-    model_ref: object | None,
-    config: AnalysisConfig | None,
-) -> object | None:
-    if config is not None and config.trainer is not None:
-        if isinstance(config.trainer, str):
-            if config.trainer not in snapshot.raw_namespace:
-                raise ValueError(
-                    f"trainer variable {config.trainer!r} was not found in the notebook snapshot"
-                )
-            return cast(object, snapshot.raw_namespace[config.trainer])
-        return config.trainer
-    return framework_source_for_model(snapshot, "huggingface", model_ref)
-
-
 def _render_metric_series(series: MetricSeries, max_metric_points: int) -> str:
     if series.steps:
-        return _render_metric_points(series, max_metric_points)
-    return _render_metric_values(series.values, max_metric_points)
+        rendered = _render_metric_points(series, max_metric_points)
+    else:
+        rendered = _render_metric_values(series.values, max_metric_points)
+    anomaly = series.non_finite
+    if anomaly is None:
+        return rendered
+    final = "final observation INVALID, no final metric" if anomaly.final_invalid else (
+        "final observation finite, prior non-finite observations detected"
+    )
+    return (
+        f"non_finite_count={anomaly.count} (NaN={anomaly.nan_count}, "
+        f"+Infinity={anomaly.positive_infinity_count}, "
+        f"-Infinity={anomaly.negative_infinity_count}); "
+        f"numeric observations {anomaly.first_position}–{anomaly.last_position}, "
+        f"recorded steps {anomaly.first_step}–{anomaly.last_step}; {final}; "
+        f"finite observations only (last in sketch is last finite): {rendered}"
+    )
 
 
 def _render_metric_points(series: MetricSeries, max_metric_points: int) -> str:
@@ -424,19 +409,6 @@ def _render_metric_values(values: tuple[float, ...], max_metric_points: int) -> 
         f"min_at={digest.minimum_position}, max_at={digest.maximum_position}, "
         f"ordered_sample=[{rendered_sample}]"
     )
-
-
-def _namespace_with_framework_metrics(snapshot: NotebookSnapshot) -> dict[str, Any]:
-    namespace = dict(snapshot.raw_namespace)
-    for artifact in snapshot.framework_artifacts:
-        prefix = f"{artifact.variable_name}_{artifact.framework}"
-        if artifact.history:
-            namespace[f"{prefix}_history"] = artifact.history
-        if artifact.log_history:
-            namespace[f"{prefix}_log_history"] = artifact.log_history
-        if artifact.latest_metrics:
-            namespace[f"{prefix}_metrics"] = artifact.latest_metrics
-    return namespace
 
 
 def _first_artifact_model_ref(snapshot: NotebookSnapshot) -> object | None:

@@ -9,6 +9,7 @@ from math import sqrt
 from statistics import mean, median, stdev
 from typing import Literal
 
+from trainlens.metric_names import require_tuning_metric
 from trainlens.metric_semantics import metric_direction
 from trainlens.models.run import RunValue, TrainingRun
 from trainlens.run_metrics import final_metric_values
@@ -154,8 +155,10 @@ def parameter_effects(
     """Summarize pairs with matching recorded seed/context and one changed parameter.
 
     Missing provenance does not establish causal comparability.
+    Held-out test metrics are reserved for final evaluation.
     """
 
+    require_tuning_metric(metric)
     direction = metric_direction(metric)
     if direction is None:
         raise ValueError(f"cannot infer whether {metric!r} should increase or decrease")

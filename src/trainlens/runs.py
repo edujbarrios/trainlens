@@ -6,13 +6,14 @@ import json
 import os
 import tempfile
 from collections.abc import Mapping
+from dataclasses import asdict
 from datetime import UTC, datetime
 from math import isfinite
 from pathlib import Path
 from typing import Any
 
 from trainlens.models.analysis import AnalysisResult
-from trainlens.models.metric import MetricSeries
+from trainlens.models.metric import MetricSeries, NonFiniteSummary
 from trainlens.models.run import RunValue, TrainingRun
 
 
@@ -81,7 +82,8 @@ def load_run(path: str | Path) -> TrainingRun:
 
 def _run_to_dict(run: TrainingRun) -> dict[str, Any]:
     return {
-        "schema_version": 1,
+        # Older readers must reject anomaly-bearing runs rather than promote stale finals.
+        "schema_version": 2 if any(metric.non_finite for metric in run.metrics) else 1,
         "run_id": run.run_id,
         "created_at": run.created_at.astimezone(UTC).isoformat(),
         "model_name": run.model_name,
@@ -95,6 +97,7 @@ def _run_to_dict(run: TrainingRun) -> dict[str, Any]:
                 "values": list(metric.values),
                 "split": metric.split,
                 "steps": list(metric.steps),
+                **({"non_finite": asdict(metric.non_finite)} if metric.non_finite else {}),
             }
             for metric in run.metrics
         ],
@@ -103,12 +106,14 @@ def _run_to_dict(run: TrainingRun) -> dict[str, Any]:
 
 def _run_from_dict(raw: dict[str, Any]) -> TrainingRun:
     version = raw.get("schema_version")
-    if type(version) is not int or version != 1:
+    if type(version) is not int or version not in (1, 2):
         raise ValueError(f"unsupported TrainLens run schema version: {version!r}")
     metrics_raw = raw.get("metrics", [])
     if not isinstance(metrics_raw, list):
         raise ValueError("TrainLens run metrics must be a list")
     metrics = tuple(_metric_from_dict(item) for item in metrics_raw)
+    if version == 1 and any(metric.non_finite for metric in metrics):
+        raise ValueError("non-finite summaries require TrainLens run schema version 2")
     created_at_raw = raw.get("created_at")
     if not isinstance(created_at_raw, str):
         raise ValueError("TrainLens run created_at must be an ISO timestamp")
@@ -148,6 +153,7 @@ def _metric_from_dict(raw: Any) -> MetricSeries:
     values = raw.get("values")
     steps = raw.get("steps", [])
     split = raw.get("split")
+    anomaly = raw.get("non_finite")
     if not isinstance(name, str) or not name:
         raise ValueError("TrainLens metric name must be a non-empty string")
     if not isinstance(values, list) or not all(_finite_number(item) for item in values):
@@ -158,11 +164,20 @@ def _metric_from_dict(raw: Any) -> MetricSeries:
         raise ValueError("TrainLens metric steps must be finite numbers or null")
     if split is not None and not isinstance(split, str):
         raise ValueError("TrainLens metric split must be a string or null")
+    summary = None
+    if anomaly is not None:
+        if not isinstance(anomaly, dict):
+            raise ValueError("TrainLens non_finite summary must be an object")
+        try:
+            summary = NonFiniteSummary(**anomaly)
+        except (OverflowError, TypeError, ValueError) as exc:
+            raise ValueError("invalid TrainLens non_finite summary") from exc
     return MetricSeries(
         name=name,
         values=tuple(float(item) for item in values),
         split=split,
         steps=tuple(steps),
+        non_finite=summary,
     )
 
 

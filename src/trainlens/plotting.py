@@ -6,8 +6,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from trainlens.analyzers.metrics import MetricSplit, extract_metric_series, metric_splits
+from trainlens.analyzers.metrics import MetricSplit, extract_metric_observations, metric_splits
 from trainlens.metric_semantics import metric_direction
+from trainlens.models.metric import NonFiniteSummary
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,7 @@ class TrainingCurve:
     split: MetricSplit
     values: tuple[float, ...]
     steps: tuple[int | float | None, ...] = ()
+    non_finite: NonFiniteSummary | None = None
 
 
 def training_curves(
@@ -28,7 +30,7 @@ def training_curves(
 ) -> tuple[TrainingCurve, ...]:
     """Return normalized plot-ready curves for common fine-tuning splits."""
 
-    series = extract_metric_series(namespace)
+    series = extract_metric_observations(namespace)
     curves: list[TrainingCurve] = []
     for metric in metrics:
         by_split = metric_splits(series, metric)
@@ -42,6 +44,7 @@ def training_curves(
                     split=split,
                     values=item.values,
                     steps=item.steps,
+                    non_finite=item.non_finite,
                 )
             )
     return tuple(curves)
@@ -106,19 +109,29 @@ def plot_training_curves(
             y_values = tuple(curve.values[i] for i in indices)
             is_test = curve.split == "test" and len(curve.values) == 1
             partial_steps = mode == "step" and any(step is None for step in all_x)
-            markers = "D" if is_test else ("." if partial_steps else "o")
-            if not is_test and not partial_steps and len(indices) > 30:
+            incomplete = curve.non_finite is not None
+            markers = "D" if is_test else ("." if partial_steps or incomplete else "o")
+            if not is_test and not partial_steps and not incomplete and len(indices) > 30:
                 markers = ""
+            label: str = "test (held-out)" if is_test else curve.split
+            if curve.non_finite is not None:
+                label += f" ({curve.non_finite.count} non-finite omitted"
+                if curve.non_finite.final_invalid:
+                    label += "; final invalid"
+                label += ")"
             axis.plot(
                 x_values,
                 y_values,
                 marker=markers,
                 markersize=7 if is_test else 3.5,
-                linestyle="None" if is_test or partial_steps else "-",
+                linestyle="None" if is_test or partial_steps or incomplete else "-",
                 linewidth=1.6,
-                label="test (held-out)" if is_test else curve.split,
+                label=label,
             )
-            if show_best and curve.split == "validation" and len(curve.values) > 1:
+            if (
+                show_best and not incomplete
+                and curve.split == "validation" and len(curve.values) > 1
+            ):
                 direction = metric_direction(metric)
                 if direction is not None:
                     best_index = (
