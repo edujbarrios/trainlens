@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from operator import index
 from typing import Any
 
 from trainlens.monitoring import TrainingAlert, TrainingObservation, TrainLensMonitor
@@ -51,6 +52,15 @@ class TrainLensCallback:
         self.model: Any | None = None
         self._last_explained_step: int | None = None
 
+    def reset(self) -> None:
+        """Reset for a new independent run, preserving the configured callbacks."""
+        self.monitor.reset()
+        self.alerts.clear()
+        self.total_alerts = 0
+        self.stop_requested = False
+        self.model = None
+        self._last_explained_step = None
+
     def set_model(self, model: Any) -> None:
         """Receive the active model from Keras without importing Keras."""
 
@@ -79,7 +89,9 @@ class TrainLensCallback:
             and self._last_explained_step != step
         ):
             self._last_explained_step = step
-            self.on_explain(self.monitor.observations[-1])
+            latest = self.monitor.latest_observation
+            if latest is not None:
+                self.on_explain(latest)
         return detected
 
     def on_epoch_end(self, epoch: int, logs: Mapping[str, Any] | None = None) -> None:
@@ -98,7 +110,7 @@ class TrainLensCallback:
         """Hugging Face Transformers-compatible logging hook."""
 
         del args, kwargs
-        step = int(getattr(state, "global_step", len(self.monitor.observations)))
+        step = _framework_step(getattr(state, "global_step", None), self.monitor)
         self.observe(step, logs or {})
         if self.stop_requested and control is not None:
             control.should_training_stop = True
@@ -108,11 +120,25 @@ class TrainLensCallback:
         """PyTorch Lightning-compatible training epoch hook."""
 
         del pl_module
-        step = int(getattr(trainer, "current_epoch", len(self.monitor.observations)))
-        metrics = getattr(trainer, "callback_metrics", {})
-        self.observe(step, metrics)
+        step = _framework_step(getattr(trainer, "current_epoch", None), self.monitor)
+        metrics = getattr(trainer, "callback_metrics", None)
+        self.observe(step, metrics if metrics is not None else {})
         if self.stop_requested and hasattr(trainer, "should_stop"):
             trainer.should_stop = True
+
+
+def _framework_step(value: Any, monitor: TrainLensMonitor) -> int:
+    if value is None:
+        # The retained history length may stop increasing or be unrelated to
+        # framework steps. Advance from the actual last step instead.
+        latest = monitor.latest_observation
+        return latest.step + 1 if latest is not None else 0
+    if isinstance(value, bool):
+        raise TypeError("framework step must be an integer")
+    try:
+        return index(value)
+    except TypeError as exc:
+        raise TypeError("framework step must be an integer") from exc
 
 
 def _numeric_metrics(metrics: Mapping[str, Any]) -> dict[str, float]:
@@ -120,14 +146,20 @@ def _numeric_metrics(metrics: Mapping[str, Any]) -> dict[str, float]:
     for name, value in metrics.items():
         if isinstance(value, bool):
             continue
-        item = getattr(value, "item", None)
+        try:
+            item = getattr(value, "item", None)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            continue
         if callable(item):
             try:
                 candidate = item()
-            except (TypeError, ValueError, RuntimeError):
+            except (AttributeError, OverflowError, TypeError, ValueError, RuntimeError):
                 continue
         else:
             candidate = value
         if isinstance(candidate, int | float) and not isinstance(candidate, bool):
-            normalized[str(name)] = float(candidate)
+            try:
+                normalized[str(name)] = float(candidate)
+            except OverflowError:
+                continue
     return normalized

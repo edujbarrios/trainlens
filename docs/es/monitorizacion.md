@@ -17,14 +17,41 @@ loss de entrenamiento descendente junto a loss de validación ascendente
 (`warning`). `patience` debe ser un entero de al menos 2 y `min_delta` debe ser
 finito y no negativo. Cada detector puede desactivarse en `MonitorConfig`.
 
+El estancamiento se evalúa sobre los últimos `patience` pasos distintos que
+registraron esa pérdida, no sobre todos los logs. La divergencia se calcula
+solo con pares de loss de entrenamiento y validación registrados en el mismo
+paso (aunque lleguen en actualizaciones separadas). Así se admiten validaciones
+espaciadas sin rellenar valores ausentes ni confundir una advertencia con
+una prueba de sobreajuste.
+
+Se reconocen alias como `loss/train`, `train_loss`, `loss/val` y `eval_loss`.
+Si dos alias del mismo paso difieren, no se usan como evidencia de tendencia.
+Las observaciones públicas conservan los nombres originales. Los valores no
+finitos interrumpen la ventana; metadatos como `epoch` no provocan alertas
+críticas y `loss_scale` no se interpreta como una pérdida estancada.
+Las métricas de test no generan alertas de entrenamiento integradas.
+
+`max_observations` limita tanto el historial como las ventanas de detección.
+Si validas con poca frecuencia, elige una retención suficiente para incluir
+`patience` validaciones reales. Sin ese límite, los detectores integrados
+mantienen ventanas acotadas sin recorrer el historial completo.
+
 ## Recibir alertas inmediatamente
 
 ```python
 monitor = TrainLensMonitor(on_alert=lambda alert: logger.warning(alert.message))
 ```
 
-`observations` ofrece una vista inmutable de las capturas. Se suprimen alertas
-duplicadas con el mismo código, paso y evidencia.
+`observations` ofrece una vista inmutable de las capturas; `latest_observation`
+devuelve la última sin copiar el historial. Las alertas numéricas se
+deduplican por paso y elemento de evidencia, aunque cambie el orden o la
+agrupación de las métricas. Una métrica ausente no rearma una alerta
+persistente. Si la retención elimina todas las observaciones relevantes,
+caducan la ventana y su estado de alerta. Los detectores personalizados deben
+usar códigos propios.
+
+`monitor.reset()` inicia otra ejecución independiente conservando la
+configuración, los detectores personalizados y el manejador de alertas.
 
 ## Callback núcleo para bucles propios
 
@@ -91,3 +118,14 @@ El adaptador hereda del callback base de Lightning instalado (`lightning` o
 
 La parada es opcional y solo se aplica a anomalías críticas. `on_explain` es
 una función aportada por la aplicación; el callback no contacta un LLM solo.
+
+Si el framework no proporciona el paso, se usa el último paso registrado más
+uno (o cero inicialmente), sin depender de la longitud del historial retenido.
+Los pasos explícitos deben ser enteros, sin truncamiento silencioso.
+Para reutilizar el callback en otro entrenamiento, llama a `callback.reset()`
+(o `native_callback.trainlens.reset()`). Se eliminan historial, alertas,
+contador, petición de parada y calendario de explicaciones, pero no se cambian
+los indicadores de parada del modelo o trainer externo. Si reanudas la misma
+ejecución, no reinicies el monitor. El framework o usuario debe proporcionar
+valores nuevos y etiquetas de split correctas; TrainLens no puede detectar
+automáticamente si una métrica procede de una validación anterior.

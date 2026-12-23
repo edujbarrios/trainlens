@@ -4,6 +4,10 @@ All notable changes to TrainLens will be documented here.
 
 ## Unreleased
 
+- make live stagnation and divergence windows sparse-metric-aware, pair train/validation loss only at the same recorded step, and exclude non-finite, ambiguous-alias and held-out evidence from trend decisions
+- deduplicate non-finite events by individual evidence item per step, avoid metadata-triggered critical alerts, and preserve persistent warnings across unrelated metric updates
+- bound retained detector windows, avoid full-history copying in framework callbacks, advance fallback steps correctly with retention, and add explicit monitor/callback reset for independent runs
+
 - detect retrospective NaN and signed infinity in selected notebook/framework metric evidence, retaining bounded counts, original numeric observation positions, and recorded steps even for entirely invalid histories
 - omit invalid final observations from reported and portable-run final metrics; avoid trend and best-trajectory diagnoses based on filtered histories and label incomplete plotted curves
 - preserve anomaly summaries in portable run schema 2 (clean runs stay schema 1) and LLM/Agent Mode context; require original observations for checkpoint selection from affected histories
