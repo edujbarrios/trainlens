@@ -37,6 +37,21 @@ fuentes de métricas de frameworks, se siguen admitiendo historiales ordinarios
 del cuaderno. Para añadir métricas manuales a un historial del framework,
 proporciona el conjunto completo explícitamente.
 
+## Protección del conjunto de test
+
+Los nombres `test_loss`, `loss/test`, `loss_test`, `holdout_loss` y
+`held_out_loss` identifican evidencia reservada. Un contenedor `test_metrics`
+o `test_logs` mantiene ese rol incluso si el framework devuelve `eval_loss`.
+La selección de checkpoints, los objetivos/restricciones de Pareto y leaderboard,
+las recomendaciones de experimentos y `parameter_effects()` no aceptan métricas
+de test como objetivos de optimización. Utiliza validación o entrenamiento.
+
+El resultado de test sigue disponible para informes, gráficos, comparación final
+y comprobaciones de evaluación en CI. El monitor no genera alertas de entrenamiento
+basadas en test. Los agentes reciben instrucciones de no optimizar con test; la
+verificación de citas no garantiza que el plan sea científicamente válido.
+TrainLens no puede inferir de qué dataset procede una métrica sin etiqueta.
+
 ## Informes con LLM
 
 ```python

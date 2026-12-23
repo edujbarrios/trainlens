@@ -5,13 +5,18 @@ from __future__ import annotations
 import re
 from math import isfinite
 
+from trainlens.metric_names import (
+    TEST_SPLIT_ALIASES,
+    held_out_metric_base,
+    is_held_out_metric_name,
+)
 from trainlens.models.metric import MetricSeries
 from trainlens.models.run import TrainingRun
 
 _SPLIT_PREFIXES = {
     "train": ("train", "training"),
     "validation": ("validation", "val", "valid", "eval"),
-    "test": ("test", "testing", "holdout", "heldout", "held_out"),
+    "test": TEST_SPLIT_ALIASES,
 }
 
 
@@ -22,6 +27,11 @@ def qualified_metric_name(series: MetricSeries) -> str:
     if not name:
         raise ValueError("metric series name must be non-empty")
     split = _normalize_split(series.split)
+    test_base = held_out_metric_base(name)
+    if test_base is not None:
+        if split is not None and split != "test":
+            raise ValueError(f"metric {name!r} conflicts with split {series.split!r}")
+        return f"test_{test_base}" if test_base else "test"
     normalized = _normalize_name(name)
     for canonical, prefixes in _SPLIT_PREFIXES.items():
         for prefix in sorted(prefixes, key=len, reverse=True):
@@ -42,11 +52,7 @@ def is_held_out_test_metric(series: MetricSeries, metric: str | None = None) -> 
     for name in (series.name, metric):
         if name is None:
             continue
-        normalized = _normalize_name(name)
-        if any(
-            normalized == prefix or normalized.startswith(f"{prefix}_")
-            for prefix in _SPLIT_PREFIXES["test"]
-        ):
+        if is_held_out_metric_name(name):
             return True
     return False
 
@@ -131,7 +137,7 @@ def _normalize_split(split: str | None) -> str | None:
         return "train"
     if normalized in {"validation", "val", "valid", "eval"}:
         return "validation"
-    if normalized in {"test", "testing", "holdout", "heldout", "held_out"}:
+    if normalized in TEST_SPLIT_ALIASES:
         return "test"
     return normalized
 

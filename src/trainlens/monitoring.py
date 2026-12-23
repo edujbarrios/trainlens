@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
 
+from trainlens.metric_names import is_held_out_metric_name
+
 AlertSeverity = Literal["info", "warning", "critical"]
 
 
@@ -184,7 +186,7 @@ class TrainLensMonitor:
             invalid = tuple(
                 f"{name}={value}"
                 for name, value in metrics.items()
-                if not math.isfinite(value)
+                if not is_held_out_metric_name(name) and not math.isfinite(value)
             )
             if invalid:
                 alerts.append(
@@ -219,7 +221,7 @@ class TrainLensMonitor:
         alerts: list[TrainingAlert] = []
         common_names = set.intersection(*(set(item.metrics) for item in window))
         for name in sorted(common_names):
-            if "loss" not in name.lower():
+            if is_held_out_metric_name(name) or "loss" not in name.lower():
                 continue
             values = [item.metrics[name] for item in window]
             if all(math.isfinite(value) for value in values) and (

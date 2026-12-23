@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from math import isfinite
 from typing import TypeAlias
 
+from trainlens.metric_names import is_held_out_metric_name
 from trainlens.metric_semantics import metric_direction, metric_material_thresholds
 from trainlens.models.analysis import AnalysisResult
 from trainlens.models.comparison import (
@@ -186,7 +187,8 @@ def _trajectory_comparisons(
             experiment_observations=len(experiment_series[name].values),
         )
         for name in common
-        if len(baseline_series[name].values) > 1 or len(experiment_series[name].values) > 1
+        if not is_held_out_metric_name(name)
+        and (len(baseline_series[name].values) > 1 or len(experiment_series[name].values) > 1)
     )
 
 
@@ -273,13 +275,19 @@ def _summary(
 
 
 def _notes(comparisons: tuple[MetricComparison, ...]) -> tuple[str, ...]:
+    notes: list[str] = []
     unknown = [item.name for item in comparisons if item.direction == "unknown"]
-    if not unknown:
-        return ()
-    return (
-        "Some metric directions are unknown because TrainLens does not know whether "
-        f"higher or lower is better for: {', '.join(unknown)}.",
-    )
+    if unknown:
+        notes.append(
+            "Some metric directions are unknown because TrainLens does not know whether "
+            f"higher or lower is better for: {', '.join(unknown)}."
+        )
+    if any(is_held_out_metric_name(item.name) for item in comparisons):
+        notes.append(
+            "Held-out test metrics are final evaluation evidence only; "
+            "do not use them to select checkpoints or tune experiments."
+        )
+    return tuple(notes)
 
 
 def _metrics_from_run(run: RunLike) -> dict[str, float]:

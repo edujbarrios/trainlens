@@ -4,6 +4,9 @@ All notable changes to TrainLens will be documented here.
 
 ## Unreleased
 
+- preserve held-out split attribution in metric containers, framework histories, and logs, including test containers with framework eval aliases
+- reject held-out objectives and constraints in experiment selection, checkpoint selection, Pareto ranking, and parameter-effect estimation while retaining final test reporting
+- exclude held-out metrics from built-in training alerts and best-trajectory comparisons; clarify test-only use in LLM and Agent Mode evidence
 - isolate framework metric histories by selected model/trainer and share source selection with LLM and Agent Mode context
 - treat explicit AnalysisConfig metrics as authoritative, preserve full framework trajectories instead of overwriting them with last-value summaries, and reject ambiguous sources in strict mode
 

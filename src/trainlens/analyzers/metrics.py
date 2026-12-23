@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from math import isfinite
 from typing import Any, Literal
 
+from trainlens.metric_names import held_out_metric_base, is_held_out_metric_name
 from trainlens.metric_semantics import metric_direction
 from trainlens.models.metric import MetricSeries
 
@@ -137,7 +138,8 @@ def paired_metric(
 def _looks_like_history_name(name: str) -> bool:
     lower = name.lower()
     return (
-        "history" in lower
+        is_held_out_metric_name(name)
+        or "history" in lower
         or "log" in lower
         or lower
         in {
@@ -154,6 +156,8 @@ def _looks_like_history_name(name: str) -> bool:
 
 
 def _container_split(name: str) -> MetricSplit | None:
+    if is_held_out_metric_name(name):
+        return "test"
     normalized = name.lower().replace("-", "_").replace("/", "_")
     if normalized.startswith(_TRAIN_PREFIXES) or normalized == "training_history":
         return "train"
@@ -166,7 +170,7 @@ def _container_split(name: str) -> MetricSplit | None:
 
 def _series_from_named_value(name: str, value: Any) -> dict[str, MetricSeries]:
     if _looks_like_log_history(value):
-        return _series_from_log_history(value)
+        return _series_from_log_history(value, default_split=_container_split(name))
     normalized, split = _normalize_name(name)
     values = _history_values(value)
     if values is not None:
@@ -203,15 +207,12 @@ def _series_from_mapping(
             value = nested
             break
     if _looks_like_log_history(value):
-        return _series_from_log_history(value)
+        return _series_from_log_history(value, default_split=default_split)
     if not isinstance(value, Mapping):
         return {}
     found: dict[str, MetricSeries] = {}
     for key, raw_values in value.items():
-        normalized, split = _normalize_name(str(key))
-        if split is None and default_split is not None:
-            normalized = f"{default_split}_{normalized}"
-            split = default_split
+        normalized, split = normalize_container_metric(str(key), default_split=default_split)
         history_values = _history_values(raw_values)
         if history_values is not None:
             numeric = _coerce_floats(history_values)
@@ -269,7 +270,9 @@ def _looks_like_log_history(value: Any) -> bool:
     )
 
 
-def _series_from_log_history(value: Sequence[Any]) -> dict[str, MetricSeries]:
+def _series_from_log_history(
+    value: Sequence[Any], *, default_split: str | None = None
+) -> dict[str, MetricSeries]:
     grouped: dict[str, list[float]] = {}
     steps: dict[str, list[int | float | None]] = {}
     for index, entry in enumerate(value, start=1):
@@ -282,7 +285,9 @@ def _series_from_log_history(value: Sequence[Any]) -> dict[str, MetricSeries]:
             numeric_value = _coerce_float(raw_value)
             if numeric_value is None:
                 continue
-            normalized, _split = _normalize_name(str(key))
+            normalized, _split = normalize_container_metric(
+                str(key), default_split=default_split
+            )
             grouped.setdefault(normalized, []).append(numeric_value)
             steps.setdefault(normalized, []).append(step)
     return {
@@ -337,7 +342,7 @@ def _split_from_name(name: str) -> str | None:
         return "train"
     if name.startswith("validation_"):
         return "validation"
-    if name.startswith("test_"):
+    if name == "test" or name.startswith("test_"):
         return "test"
     return None
 
@@ -389,6 +394,10 @@ def _normalize_name(name: str) -> tuple[str, str | None]:
     if lower in _ALIASES:
         aliased = _ALIASES[lower]
         return aliased, _split_from_name(aliased)
+    test_base = held_out_metric_base(name)
+    if test_base is not None:
+        canonical = f"test_{test_base}" if test_base else "test"
+        return _ALIASES.get(canonical, canonical), "test"
     lower = lower.replace("/", "_").replace("-", "_")
     for prefix in _TRAIN_PREFIXES:
         if lower.startswith(prefix):
@@ -400,3 +409,22 @@ def _normalize_name(name: str) -> tuple[str, str | None]:
         if lower.startswith(prefix):
             return f"test_{lower.removeprefix(prefix)}", "test"
     return lower, None
+
+
+def normalize_container_metric(
+    name: str, *, default_split: str | None = None
+) -> tuple[str, str | None]:
+    """Preserve split provenance, with held-out evidence taking precedence.
+
+    A test evaluation may use framework keys like eval_loss. The test
+    container is authoritative in that case; other containers must never
+    downgrade a clearly test-qualified metric to train or validation.
+    """
+    normalized, split = _normalize_name(name)
+    if default_split == "test" and split != "test":
+        canonical = f"test_{_base_metric_name(normalized)}"
+        return _ALIASES.get(canonical, canonical), "test"
+    if split is None and default_split is not None:
+        canonical = f"{default_split}_{normalized}"
+        return _ALIASES.get(canonical, canonical), default_split
+    return normalized, split

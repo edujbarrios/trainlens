@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from trainlens.analyzers.metrics import normalize_container_metric
+from trainlens.metric_names import is_held_out_metric_name
 from trainlens.models.trace import TraceEvent
 
 _TRACE_NAMES = {
@@ -36,7 +38,7 @@ def extract_trace_events(namespace: Mapping[str, Any], max_events: int = 8) -> l
     events: list[TraceEvent] = []
     for name, value in namespace.items():
         if _looks_like_trace_name(name):
-            events.extend(_events_from_value(value))
+            events.extend(_events_from_value(value, held_out=is_held_out_metric_name(name)))
 
     trainer_state = namespace.get("trainer_state")
     if trainer_state is not None:
@@ -50,30 +52,35 @@ def extract_trace_events(namespace: Mapping[str, Any], max_events: int = 8) -> l
     return events[-max_events:]
 
 
-def _events_from_value(value: Any) -> list[TraceEvent]:
+def _events_from_value(value: Any, *, held_out: bool = False) -> list[TraceEvent]:
     if hasattr(value, "log_history"):
         value = value.log_history
     if isinstance(value, Mapping):
-        return [_event_from_mapping(value)]
+        return [_event_from_mapping(value, held_out=held_out)]
     if isinstance(value, Sequence) and not isinstance(value, str | bytes):
         events: list[TraceEvent] = []
         for item in value:
             if isinstance(item, Mapping):
-                events.append(_event_from_mapping(item))
+                events.append(_event_from_mapping(item, held_out=held_out))
             elif isinstance(item, str):
                 events.append(TraceEvent(message=item))
         return events
     return []
 
 
-def _event_from_mapping(entry: Mapping[Any, Any]) -> TraceEvent:
+def _event_from_mapping(entry: Mapping[Any, Any], *, held_out: bool = False) -> TraceEvent:
     metrics: dict[str, float] = {}
     for key, value in entry.items():
         if str(key) in _META_KEYS:
             continue
         numeric_value = _coerce_float(value)
         if numeric_value is not None:
-            metrics[str(key)] = numeric_value
+            metric_name = str(key)
+            if held_out or is_held_out_metric_name(metric_name):
+                metric_name, _ = normalize_container_metric(
+                    metric_name, default_split="test" if held_out else None
+                )
+            metrics[metric_name] = numeric_value
     return TraceEvent(
         step=_coerce_int(_first_present(entry, "step", "global_step")),
         epoch=_coerce_float(entry.get("epoch")),
@@ -92,7 +99,12 @@ def _first_present(entry: Mapping[Any, Any], *names: str) -> Any:
 
 def _looks_like_trace_name(name: str) -> bool:
     lower = name.lower()
-    return lower in _TRACE_NAMES or "trace" in lower or lower.endswith("_logs")
+    return (
+        lower in _TRACE_NAMES
+        or "trace" in lower
+        or lower.endswith("_logs")
+        or (is_held_out_metric_name(name) and lower.endswith("log_history"))
+    )
 
 
 def _coerce_int(value: Any) -> int | None:

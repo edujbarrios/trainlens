@@ -8,6 +8,7 @@ from typing import Any
 from trainlens.analysis_config import AnalysisConfig
 from trainlens.analyzers.metrics import extract_metric_series
 from trainlens.introspection.selection import explicit_trainer
+from trainlens.metric_names import is_held_out_metric_name
 from trainlens.models.metric import MetricSeries
 from trainlens.models.snapshot import FrameworkArtifact, NotebookSnapshot
 
@@ -78,9 +79,10 @@ def collect_metric_evidence(
             )
         artifact = max(candidates, key=lambda item: item.confidence)
         # A latest scalar is a fallback, not a replacement for a captured history.
-        series = extract_metric_series({"metrics": artifact.latest_metrics or {}})
-        series.update(extract_metric_series({"history": artifact.history}))
-        series.update(extract_metric_series({"log_history": artifact.log_history}))
+        prefix = "test_" if is_held_out_metric_name(artifact.variable_name) else ""
+        series = extract_metric_series({f"{prefix}metrics": artifact.latest_metrics or {}})
+        series.update(extract_metric_series({f"{prefix}history": artifact.history}))
+        series.update(extract_metric_series({f"{prefix}log_history": artifact.log_history}))
         notice = None
         if len(artifacts) > 1:
             notice = (
@@ -88,7 +90,7 @@ def collect_metric_evidence(
                 "other framework metric sources were not merged."
             )
         return MetricEvidence(
-            series, {"log_history": artifact.log_history}, artifact, notice
+            series, {f"{prefix}log_history": artifact.log_history}, artifact, notice
         )
 
     if artifacts or trainer is not None:

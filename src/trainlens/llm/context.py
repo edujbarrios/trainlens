@@ -117,6 +117,8 @@ def build_llm_notebook_context_from_snapshot(
         "",
         "Use this evidence to generate the training report. "
         "Do not add facts that are not present.",
+        "Held-out test metrics are final evaluation evidence only. Do not use them "
+        "to choose checkpoints, hyperparameters, or success criteria for tuning.",
         "Treat the TrainLens deterministic findings below as conclusions already "
         "derived by the local analyzer; explain them and their evidence rather than "
         "silently replacing them.",

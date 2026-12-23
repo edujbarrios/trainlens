@@ -104,6 +104,20 @@ print(selection.suggested_patience)
 Optimization direction is inferred from TrainLens metric semantics or can be supplied for a
 custom metric. Held-out test metrics are rejected as checkpoint-selection targets.
 
+The same safeguard applies to single- and multiobjective experiment suggestions,
+Pareto/leaderboard objectives and constraints, and `parameter_effects()`.
+A test metric such as `test_loss`, `loss/test` or `held_out_loss` cannot be used
+to select a candidate or tune hyperparameters. Use training or validation evidence
+instead. This includes constraints, since filtering by test performance also
+selects experiments on the test split.
+
+Final held-out metrics remain available in analysis, plots, run comparisons,
+and CI evaluation gates. Comparisons report final test values, not the best
+point on a test trajectory. Built-in live-training alerts do not use held-out
+observations to drive training; custom detectors remain caller-controlled.
+LLM and Agent Mode context instruct agents to use test results only for final
+assessment, but citation verification does not guarantee scientific validity.
+
 ## Capture provenance
 
 ```python
